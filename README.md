@@ -20,6 +20,17 @@ la password generata viene mostrata una sola volta.
 - `COOKIE_SECURE=1` cookie solo HTTPS · `TRUST_PROXY=1` IP reale dal proxy (blocco anti-brute-force per IP)
 - `ADMIN_PASSWORD` password iniziale dell'admin (altrimenti generata)
 
+## Notifiche push
+Ognuno le attiva dal proprio account (🔔 Notifiche → "Attiva su questo dispositivo"): nuovi contenuti, promemoria
+(24 h e 2 h prima di eventi e cene, per chi ha detto "ci sono"/"forse"), commenti, riepilogo della domenica sera e,
+a scelta, i messaggi della chat. Su iPhone vanno attivate dopo "Aggiungi alla schermata Home".
+Sono Web Push con chiavi VAPID generate al primo avvio in `data/vapid.json` (non perderle, o i dispositivi vanno ri-iscritti).
+Per provare senza inviare: `PUSH_DRY_RUN=1`.
+
+## Chat
+Tab 💬 Chat: solo messaggi, restano gli ultimi 1000. Tenendo premuto un messaggio (o tasto destro) si può trasformarlo
+in evento o in pranzo/cena: il messaggio poi mostra il link alla scheda creata.
+
 ## Backup
 Tutto è in `data/bauswi.db` (con i file `-wal`/`-shm`): copia la cartella `data/` a container fermo.
 

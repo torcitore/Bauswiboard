@@ -50,7 +50,7 @@ const RSVP = [
   ['no', '❌ Non posso'],
 ];
 
-const state = { user: null, items: [], route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
+const state = { user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
 const app = document.getElementById('app');
 
 // ---------- Utilità ----------
@@ -99,11 +99,108 @@ function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } c
 
 // ---------- Dati ----------
 async function loadItems() {
-  const { items } = await api('GET', '/api/items');
+  const { items, chat_last_id } = await api('GET', '/api/items');
   state.items = items;
+  state.chatLast = chat_last_id || 0;
 }
 async function refresh() {
   try { await loadItems(); render(); } catch (e) { toast(e.message); }
+}
+
+// ---------- Notifiche push ----------
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+let swRegistered = null;
+async function getReg() {
+  if (!swRegistered) swRegistered = navigator.serviceWorker.register('/sw.js');
+  await swRegistered;
+  return navigator.serviceWorker.ready;
+}
+function b64uToBytes(s) {
+  const b = atob((s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+async function currentSub() {
+  if (!pushSupported()) return null;
+  return (await getReg()).pushManager.getSubscription();
+}
+// Dopo il login: se questo dispositivo è già iscritto, lo collega all'utente che ha appena fatto l'accesso.
+async function syncPush() {
+  try {
+    const sub = await currentSub();
+    if (sub && Notification.permission === 'granted') await api('POST', '/api/push/subscribe', sub.toJSON());
+  } catch {}
+}
+async function enablePush() {
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Permesso negato: abilita le notifiche per questo sito dalle impostazioni del browser.');
+  const reg = await getReg();
+  const { publicKey } = await api('GET', '/api/push/config');
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) });
+  await api('POST', '/api/push/subscribe', sub.toJSON());
+}
+async function disablePush() {
+  const sub = await currentSub();
+  if (!sub) return;
+  try { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }); } catch {}
+  await sub.unsubscribe();
+}
+const PREF_LABELS = [
+  ['new_item', 'Nuovi eventi e contenuti aggiunti dagli altri'],
+  ['reminders', 'Promemoria prima di eventi e cene (se ci sei o forse)'],
+  ['comments', 'Commenti a ciò che ho aggiunto o commentato'],
+  ['digest', 'Riepilogo della settimana (domenica sera)'],
+  ['chat', 'Messaggi della chat (un solo avviso alla volta)'],
+];
+function notifSection() {
+  const box = h('div', { class: 'notif' }, h('h3', {}, '🔔 Notifiche'));
+  const body = h('div', {}, h('p', { class: 'muted' }, 'Caricamento…'));
+  box.append(body);
+  (async () => {
+    if (!pushSupported()) {
+      body.replaceChildren(h('p', { class: 'muted' }, isIOS && !isStandalone
+        ? 'Su iPhone/iPad: tocca Condividi → “Aggiungi alla schermata Home”, apri Bauswi da lì e torna qui per attivare le notifiche.'
+        : 'Questo browser non supporta le notifiche.'));
+      return;
+    }
+    const { prefs } = await api('GET', '/api/push/config');
+    const draw = async () => {
+      const sub = await currentSub();
+      const on = !!sub && Notification.permission === 'granted';
+      const parts = [];
+      if (Notification.permission === 'denied') {
+        parts.push(h('p', { class: 'muted' }, 'Le notifiche sono bloccate per questo sito: sbloccale dalle impostazioni del browser.'));
+      } else {
+        const btn = h('button', {
+          class: 'btn small ' + (on ? 'ghost' : ''), type: 'button',
+          onclick: async () => {
+            btn.disabled = true;
+            try { on ? await disablePush() : await enablePush(); } catch (e) { toast(e.message); }
+            draw();
+          },
+        }, on ? '🔕 Disattiva su questo dispositivo' : '🔔 Attiva su questo dispositivo');
+        parts.push(h('div', { class: 'modal-actions notif-actions' }, btn,
+          on ? h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: async () => { try { await api('POST', '/api/push/test'); toast('Notifica inviata'); } catch (e) { toast(e.message); } },
+          }, 'Invia prova') : null));
+      }
+      for (const [k, label] of PREF_LABELS) {
+        parts.push(h('label', { class: 'check', for: 'pref-' + k }, h('input', {
+          type: 'checkbox', id: 'pref-' + k, checked: prefs[k],
+          onchange: async (e) => {
+            prefs[k] = e.target.checked;
+            try { await api('PUT', '/api/push/prefs', { [k]: e.target.checked }); } catch (ex) { toast(ex.message); }
+          },
+        }), label));
+      }
+      body.replaceChildren(...parts);
+    };
+    await draw();
+  })().catch((e) => body.replaceChildren(h('p', { class: 'error' }, e.message)));
+  return box;
 }
 
 // ---------- Avvio ----------
@@ -112,6 +209,7 @@ async function boot() {
     const { user } = await api('GET', '/api/me');
     state.user = user;
     await loadItems();
+    syncPush();
   } catch { state.user = null; }
   window.addEventListener('hashchange', () => { state.route = location.hash.slice(2) || 'home'; state.search = ''; window.scrollTo(0, 0); render(); });
   state.route = location.hash.slice(2) || 'home';
@@ -120,7 +218,7 @@ async function boot() {
     if (!state.user || document.hidden || document.querySelector('.overlay')) return;
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
-    loadItems().then(render).catch(() => {});
+    loadItems().then(() => { if (state.route !== 'chat') render(); }).catch(() => {});
   }, 30000);
 }
 
@@ -145,6 +243,7 @@ function loginView() {
         state.user = u;
         await loadItems();
         render();
+        syncPush();
       } catch (ex) {
         err.textContent = ex.message; err.classList.remove('hidden'); btn.disabled = false; pass.value = ''; pass.focus();
       }
@@ -162,7 +261,8 @@ function loginView() {
 
 function shell() {
   const route = state.route;
-  const tabs = [['home', '🏠 Home'], ...Object.entries(TYPES).map(([k, t]) => [k, `${t.icon} ${t.label}`])];
+  const seen = chatSeen();
+  const tabs = [['home', '🏠 Home'], ['chat', ['💬 Chat', state.chatLast > seen && route !== 'chat' ? h('span', { class: 'dot', title: 'Nuovi messaggi' }) : null]], ...Object.entries(TYPES).map(([k, t]) => [k, `${t.icon} ${t.label}`])];
   if (state.user.is_admin) tabs.push(['admin', '⚙️ Utenti']);
   const nav = h('nav', { class: 'tabs' }, tabs.map(([k, label]) =>
     h('a', { href: `#/${k}`, class: k === route ? 'active' : '', 'aria-current': k === route ? 'page' : false }, label)));
@@ -174,12 +274,212 @@ function shell() {
         h('button', { class: 'avatar', title: 'Il mio account', 'aria-label': 'Il mio account', onclick: accountModal }, initial(state.user)))),
     nav);
   let main;
-  if (route === 'admin' && state.user.is_admin) main = adminView();
+  if (route === 'chat') main = chatView();
+  else if (route === 'admin' && state.user.is_admin) main = adminView();
   else if (TYPES[route]) main = listView(route);
   else main = homeView();
-  const wrap = h('div', {}, header, h('main', {}, main));
+  const wrap = h('div', {}, header, h('main', { class: route === 'chat' ? 'chat-main' : false }, main));
   if (TYPES[route]) wrap.append(h('button', { class: 'btn fab', onclick: () => itemModal(route) }, `＋ ${TYPES[route].one}`));
+  else if (route !== 'chat' && !(route === 'admin' && state.user.is_admin)) {
+    wrap.append(h('button', { class: 'btn fab fab-round', 'aria-label': 'Aggiungi', title: 'Aggiungi', onclick: createMenu }, '＋'));
+  }
   return wrap;
+}
+
+// ---------- Chat ----------
+const chatSeenKey = () => 'bauswi_chat_seen_' + state.user.id;
+function chatSeen() { try { return Number(localStorage.getItem(chatSeenKey())) || 0; } catch { return 0; } }
+function markChatSeen(id) { try { if (id > chatSeen()) localStorage.setItem(chatSeenKey(), String(id)); } catch {} }
+const coarse = window.matchMedia('(pointer: coarse)').matches;
+const msgTime = (m) => new Date(m.created_at.replace(' ', 'T') + 'Z');
+function dayLabel(d) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - x) / 864e5);
+  if (diff === 0) return 'Oggi';
+  if (diff === 1) return 'Ieri';
+  return d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+// testo con link cliccabili (solo http/https), sempre come nodi di testo: nessun HTML
+function linkify(text) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<]+/g)) {
+    out.push(text.slice(last, m.index));
+    const url = m[0].replace(/[.,;:!?)]+$/, '');
+    out.push(h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url));
+    last = m.index + url.length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+
+function chatView() {
+  const C = state.chat;
+  const list = h('div', { class: 'msgs', role: 'log', 'aria-live': 'polite' });
+  const more = h('button', { class: 'chip hidden', type: 'button' }, '⬆ Messaggi precedenti');
+  let hasMore = false, busy = false;
+
+  const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140;
+  const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+
+  function draw(stick) {
+    const nodes = [];
+    let prevDay = '', prevUser = null;
+    for (const m of C.msgs) {
+      const d = msgTime(m);
+      const day = d.toDateString();
+      if (day !== prevDay) { nodes.push(h('div', { class: 'day' }, h('span', {}, dayLabel(d)))); prevDay = day; prevUser = null; }
+      nodes.push(msgNode(m, prevUser !== m.user_id));
+      prevUser = m.user_id;
+    }
+    if (!nodes.length) nodes.push(h('div', { class: 'empty' }, 'Ancora nessun messaggio. Scrivi il primo! 👋'));
+    list.replaceChildren(...nodes);
+    more.classList.toggle('hidden', !hasMore);
+    if (C.msgs.length) markChatSeen(C.msgs[C.msgs.length - 1].id);
+    if (stick) toBottom();
+  }
+
+  function msgNode(m, first) {
+    const mine = m.user_id === state.user.id;
+    const bubble = h('div', { class: 'bubble', tabindex: '0', title: 'Tieni premuto per le opzioni' }, linkify(m.body));
+    let timer = null, sx = 0, sy = 0;
+    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    bubble.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      sx = e.clientX; sy = e.clientY;
+      timer = setTimeout(() => { timer = null; if (navigator.vibrate) navigator.vibrate(15); msgMenu(m); }, 450);
+    });
+    bubble.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel(); });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) bubble.addEventListener(ev, cancel);
+    bubble.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); msgMenu(m); });
+    bubble.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === bubble) { e.preventDefault(); msgMenu(m); } });
+    return h('div', { class: 'msg ' + (mine ? 'mine' : 'other') + (first ? ' first' : '') },
+      !mine && first ? h('div', { class: 'msg-name' }, m.author) : null,
+      bubble,
+      m.item_id && m.item_title ? h('a', { class: 'msg-link', href: `#/${m.item_type}` }, `${TYPES[m.item_type]?.icon || '📌'} ${m.item_title}`) : null,
+      h('div', { class: 'msg-time' }, msgTime(m).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })));
+  }
+
+  async function load(opts = {}) {
+    if (busy) return;
+    busy = true;
+    try {
+      const last = C.msgs.length ? C.msgs[C.msgs.length - 1].id : 0;
+      if (opts.older) {
+        const { messages, limit } = await api('GET', `/api/chat?before=${C.msgs[0].id}&limit=60`);
+        C.msgs = [...messages, ...C.msgs]; hasMore = messages.length >= limit;
+        const h0 = document.documentElement.scrollHeight;
+        draw(false);
+        window.scrollTo(0, window.scrollY + document.documentElement.scrollHeight - h0);
+      } else if (opts.full || !last) {
+        const keep = Math.max(60, C.msgs.length);
+        const stick = !last || nearBottom();
+        const { messages, limit } = await api('GET', `/api/chat?limit=${Math.min(keep, 1000)}`);
+        const changed = JSON.stringify(messages.map((x) => [x.id, x.item_id])) !== JSON.stringify(C.msgs.map((x) => [x.id, x.item_id]));
+        C.msgs = messages; hasMore = messages.length >= limit && limit < 1000;
+        if (changed || !last) draw(stick);
+      } else {
+        const { messages } = await api('GET', `/api/chat?after=${last}`);
+        if (messages.length) { const stick = nearBottom(); C.msgs = [...C.msgs, ...messages]; draw(stick); }
+      }
+    } catch (e) { if (!opts.quiet) toast(e.message); } finally { busy = false; }
+  }
+  more.addEventListener('click', () => load({ older: true }));
+
+  // composer
+  const input = h('textarea', {
+    rows: '1', maxlength: '2000', placeholder: 'Scrivi un messaggio…', 'aria-label': 'Messaggio', value: C.draft,
+  });
+  const fit = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; };
+  input.addEventListener('input', () => { C.draft = input.value; fit(); });
+  const send = h('button', { class: 'btn send', type: 'submit', 'aria-label': 'Invia' }, '➤');
+  const form = h('form', {
+    class: 'composer',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const body = input.value.trim();
+      if (!body) return;
+      send.disabled = true;
+      try {
+        await api('POST', '/api/chat', { body });
+        input.value = ''; C.draft = ''; fit();
+        busy = false; await load(); toBottom();
+      } catch (ex) { toast(ex.message); } finally { send.disabled = false; input.focus(); }
+    },
+  }, input, send);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); form.requestSubmit(); }
+  });
+
+  // aggiornamento: nuovi messaggi ogni 3 s, riallineamento completo ogni 15 s
+  let ticks = 0;
+  const timer = setInterval(() => {
+    if (!list.isConnected) return clearInterval(timer);
+    if (document.hidden) return;
+    ticks++;
+    load({ full: ticks % 5 === 0, quiet: true });
+  }, 3000);
+
+  const wrap = h('div', { class: 'chat' },
+    h('div', { class: 'page-head' }, h('h1', {}, '💬 Chat')),
+    h('p', { class: 'muted chat-hint' }, 'Tieni premuto un messaggio per trasformarlo in evento. Restano gli ultimi 1000.'),
+    h('div', { class: 'more-wrap' }, more), list, form);
+  if (C.msgs.length) draw(true);
+  load({ full: true }).then(() => { if (!coarse && !C.draft) input.focus({ preventScroll: true }); });
+  setTimeout(fit, 0);
+  return wrap;
+}
+
+function msgMenu(m) {
+  if (document.querySelector('.overlay')) return;
+  const me = state.user;
+  const first = m.body.split('\n').find((l) => l.trim()) || m.body;
+  const convert = (type) => {
+    close();
+    const long = m.body.trim().includes('\n') || m.body.trim().length > 120;
+    itemModal(type, null, { messageId: m.id, values: { title: first.trim().slice(0, 120), notes: long ? m.body.trim() : '' } });
+  };
+  const btn = (label, fn, cls = 'ghost') => h('button', { class: 'btn ' + cls, type: 'button', onclick: fn }, label);
+  const items = [];
+  if (m.item_id && m.item_title) {
+    items.push(btn(`${TYPES[m.item_type]?.icon || '📌'} Vai a “${m.item_title}”`, () => { close(); location.hash = `#/${m.item_type}`; }, 'soft'));
+  } else {
+    items.push(btn('🎉 Trasforma in evento', () => convert('evento'), 'soft'), btn('🍽️ Trasforma in pranzo / cena', () => convert('pranzo_cena'), 'soft'));
+  }
+  items.push(btn('📋 Copia testo', async () => { close(); try { await navigator.clipboard.writeText(m.body); toast('Copiato ✓'); } catch { toast('Copia non riuscita'); } }));
+  if (me.is_admin || me.id === m.user_id) {
+    items.push(btn('🗑 Elimina messaggio', async () => {
+      if (!confirm('Eliminare questo messaggio?')) return;
+      close();
+      try {
+        await api('DELETE', `/api/chat/${m.id}`);
+        state.chat.msgs = state.chat.msgs.filter((x) => x.id !== m.id);
+        render();
+      } catch (ex) { toast(ex.message); }
+    }, 'danger'));
+  }
+  items.push(btn('Chiudi', () => close()));
+  const close = modal([
+    h('h2', {}, m.author),
+    h('p', { class: 'msg-preview' }, clipText(m.body, 160)),
+    h('div', { class: 'sheet' }, items),
+  ]);
+}
+const clipText = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+
+// ---------- Menu "Aggiungi" (tasto ＋ della home) ----------
+function createMenu() {
+  if (document.querySelector('.overlay')) return;
+  const close = modal([
+    h('h2', {}, 'Cosa vuoi aggiungere?'),
+    h('div', { class: 'sheet' }, [
+      ...Object.entries(TYPES).map(([k, t]) => h('button', {
+        class: 'btn soft', type: 'button', onclick: () => { close(); itemModal(k); },
+      }, `${t.icon} ${t.one}`, h('small', { class: 'sheet-hint' }, t.hint))),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => close() }, 'Annulla'),
+    ]),
+  ]);
 }
 
 // ---------- Home ----------
@@ -192,11 +492,7 @@ function upcoming() {
 function homeView() {
   const frag = h('div', {});
   const first = state.user.display_name.split(' ')[0];
-  frag.append(h('h1', {}, `Ciao ${first}! 👋`), h('p', { class: 'muted' }, 'Cosa vuoi condividere oggi?'));
-  frag.append(h('div', { class: 'tiles' }, Object.entries(TYPES).map(([k, t]) =>
-    h('button', { class: 'tile', onclick: () => itemModal(k) },
-      h('span', { class: 'ic' }, t.icon), h('b', {}, `＋ ${t.one}`), h('small', {}, t.hint)))));
-
+  frag.append(h('h1', {}, `Ciao ${first}! 👋`));
   const up = upcoming().slice(0, 6);
   frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
   frag.append(up.length ? h('div', { class: 'list' }, up.map(card)) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
@@ -352,14 +648,15 @@ function modal(content) {
   return close;
 }
 
-function itemModal(type, existing) {
+function itemModal(type, existing, prefill) {
   const T = TYPES[type];
   const inputs = {};
   const err = h('div', { class: 'error hidden', role: 'alert' });
   const rows = [];
   for (const key of ['title', ...T.fields]) {
     const F = key === 'title' ? { label: 'Titolo', input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : '' } : FIELD[key];
-    const val = key === 'title' ? existing?.title : F.extra ? existing?.extra[key] : existing?.[key];
+    const src = existing || prefill?.values;
+    const val = key === 'title' ? src?.title : F.extra ? src?.extra?.[key] : src?.[key];
     let el;
     if (F.input === 'textarea') el = h('textarea', { id: 'f-' + key, placeholder: F.ph || false, value: val || '', maxlength: 5000 });
     else if (F.input === 'select') {
@@ -385,6 +682,7 @@ function itemModal(type, existing) {
     onsubmit: async (e) => {
       e.preventDefault();
       const payload = { type, extra: {}, done: doneBox ? doneBox.checked : false };
+      if (prefill?.messageId) payload.from_message = prefill.messageId;
       for (const [k, el] of Object.entries(inputs)) {
         if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
       }
@@ -392,8 +690,8 @@ function itemModal(type, existing) {
       try {
         if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);
         close();
-        toast(existing ? 'Salvato ✓' : 'Aggiunto ✓');
-        if (!existing && state.route !== type) location.hash = `#/${type}`;
+        toast(existing ? 'Salvato ✓' : prefill?.messageId ? 'Creato dal messaggio ✓' : 'Aggiunto ✓');
+        if (!existing && !prefill?.messageId && state.route !== type) location.hash = `#/${type}`;
         await refresh();
       } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); save.disabled = false; }
     },
@@ -430,8 +728,9 @@ function accountModal() {
   close = modal([
     h('h2', {}, state.user.display_name), h('p', { class: 'muted' }, `@${state.user.username}${state.user.is_admin ? ' · amministratore' : ''}`),
     form,
+    notifSection(),
     h('div', { class: 'modal-actions' },
-      h('button', { class: 'btn ghost', onclick: async () => { try { await api('POST', '/api/logout'); } catch {} state.user = null; state.items = []; close(); render(); } }, 'Esci'),
+      h('button', { class: 'btn ghost', onclick: async () => { try { const s = await currentSub(); if (s) await api('POST', '/api/push/unsubscribe', { endpoint: s.endpoint }); } catch {} try { await api('POST', '/api/logout'); } catch {} state.user = null; state.items = []; close(); render(); } }, 'Esci'),
       h('button', { class: 'btn ghost', onclick: () => close() }, 'Chiudi')),
   ]);
 }

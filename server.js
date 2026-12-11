@@ -11,6 +11,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const COOKIE_SECURE = process.env.COOKIE_SECURE === '1';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const SESSION_DAYS = 30;
+const CHAT_MAX = 1000; // messaggi conservati: oltre, i più vecchi vengono eliminati
+const chatHits = new Map(); // anti-flood: utente -> orari ultimi messaggi
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -61,17 +63,47 @@ CREATE TABLE IF NOT EXISTS comments (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS comments_item ON comments(item_id);
+CREATE TABLE IF NOT EXISTS push_subs (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS push_prefs (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  new_item INTEGER NOT NULL DEFAULT 1,
+  reminders INTEGER NOT NULL DEFAULT 1,
+  comments INTEGER NOT NULL DEFAULT 1,
+  digest INTEGER NOT NULL DEFAULT 1,
+  chat INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS reminders_sent (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (item_id, user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `);
 
 // ---------- Tipi di contenuto ----------
 const TYPES = {
-  evento: { extra: [], reactions: ['going', 'maybe', 'no'] },
-  pranzo_cena: { extra: ['momento'], reactions: ['going', 'maybe', 'no'] },
-  ristorante: { extra: ['cucina'], reactions: ['like'] },
-  posto: { extra: [], reactions: ['like'] },
-  ricetta: { extra: ['ingredienti', 'procedimento'], reactions: ['like'] },
-  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like'] },
-  altro: { extra: [], reactions: ['like'] },
+  evento: { extra: [], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' },
+  pranzo_cena: { extra: ['momento'], reactions: ['going', 'maybe', 'no'], push: '🍽️ Nuovo pranzo / cena' },
+  ristorante: { extra: ['cucina'], reactions: ['like'], push: '🍕 Nuovo ristorante' },
+  posto: { extra: [], reactions: ['like'], push: '📍 Nuovo posto' },
+  ricetta: { extra: ['ingredienti', 'procedimento'], reactions: ['like'], push: '🥘 Nuova ricetta' },
+  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like'], push: '🎬 Nuovo film / serie' },
+  altro: { extra: [], reactions: ['like'], push: '💡 Nuova idea' },
 };
 const MAX = { title: 120, notes: 5000, place: 200, url: 500, extra: 5000, comment: 1000 };
 
@@ -248,6 +280,143 @@ function bootstrapAdmin() {
   console.log('==============================================\n');
 }
 
+// ---------- Notifiche push (Web Push + VAPID, senza librerie) ----------
+const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'apple.com', 'windows.com']; // push service dei browser
+const PUSH_SUBJECT = process.env.PUSH_SUBJECT || 'https://nicchibau.ddns.net:9443';
+const PUSH_DRY_RUN = process.env.PUSH_DRY_RUN === '1'; // solo per prove: stampa invece di inviare
+const PREF_DEFAULTS = { new_item: 1, reminders: 1, comments: 1, digest: 1, chat: 0 };
+const PREFS = Object.keys(PREF_DEFAULTS);
+function getPrefs(userId) {
+  const row = db.prepare(`SELECT ${PREFS.join(', ')} FROM push_prefs WHERE user_id = ?`).get(userId) || PREF_DEFAULTS;
+  return Object.fromEntries(PREFS.map((k) => [k, !!row[k]]));
+}
+
+const vapidFile = path.join(DATA_DIR, 'vapid.json');
+let vapid;
+if (fs.existsSync(vapidFile)) {
+  vapid = JSON.parse(fs.readFileSync(vapidFile, 'utf8'));
+} else {
+  const kp = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = kp.publicKey.export({ format: 'jwk' });
+  vapid = {
+    publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, 'base64url'), Buffer.from(jwk.y, 'base64url')]).toString('base64url'),
+    privateJwk: kp.privateKey.export({ format: 'jwk' }),
+  };
+  fs.writeFileSync(vapidFile, JSON.stringify(vapid), { mode: 0o600 });
+}
+const vapidKey = crypto.createPrivateKey({ key: vapid.privateJwk, format: 'jwk' });
+
+function validEndpoint(e) {
+  try {
+    const u = new URL(e);
+    return u.protocol === 'https:' && e.length < 1000 && PUSH_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch { return false; }
+}
+function vapidAuth(endpoint) {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const unsigned = b64({ typ: 'JWT', alg: 'ES256' }) + '.' +
+    b64({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: PUSH_SUBJECT });
+  const sig = crypto.sign('sha256', Buffer.from(unsigned), { key: vapidKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  return `vapid t=${unsigned}.${sig}, k=${vapid.publicKey}`;
+}
+// Cifratura del messaggio: RFC 8291 (aes128gcm)
+function encryptPayload(sub, payload) {
+  const ua = Buffer.from(sub.p256dh, 'base64url');
+  const auth = Buffer.from(sub.auth, 'base64url');
+  const ecdh = crypto.createECDH('prime256v1');
+  const asPub = ecdh.generateKeys();
+  const secret = ecdh.computeSecret(ua);
+  const salt = crypto.randomBytes(16);
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), ua, asPub]);
+  const ikm = Buffer.from(crypto.hkdfSync('sha256', secret, auth, keyInfo, 32));
+  const cek = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, 'Content-Encoding: aes128gcm\0', 16));
+  const nonce = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, 'Content-Encoding: nonce\0', 12));
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const enc = Buffer.concat([cipher.update(Buffer.concat([payload, Buffer.from([2])])), cipher.final(), cipher.getAuthTag()]);
+  const head = Buffer.alloc(21);
+  salt.copy(head, 0); head.writeUInt32BE(4096, 16); head[20] = asPub.length;
+  return Buffer.concat([head, asPub, enc]);
+}
+async function sendPush(sub, payload) {
+  if (PUSH_DRY_RUN) { console.log('[push dry-run] user', sub.user_id, JSON.stringify(payload)); return; }
+  const res = await fetch(sub.endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream',
+      TTL: '86400', Urgency: 'normal', Authorization: vapidAuth(sub.endpoint),
+    },
+    body: encryptPayload(sub, Buffer.from(JSON.stringify(payload))),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (res.status === 404 || res.status === 410) db.prepare('DELETE FROM push_subs WHERE id = ?').run(sub.id);
+  else if (!res.ok) console.warn('push: risposta', res.status, 'da', new URL(sub.endpoint).hostname);
+}
+// Manda a una lista di utenti, rispettando le loro preferenze.
+function notify(userIds, pref, payload) {
+  const ids = [...new Set(userIds)];
+  if (!ids.length || !PREFS.includes(pref)) return;
+  const subs = db.prepare(
+    `SELECT s.* FROM push_subs s LEFT JOIN push_prefs p ON p.user_id = s.user_id
+     WHERE s.user_id IN (${ids.map(() => '?').join(',')}) AND COALESCE(p.${pref}, ${PREF_DEFAULTS[pref]}) = 1`).all(...ids);
+  Promise.allSettled(subs.map((s) => sendPush(s, payload))).then((rs) => {
+    for (const r of rs) if (r.status === 'rejected') console.warn('push: errore', r.reason?.message || r.reason);
+  });
+}
+const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const prettyDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' }); };
+const clip = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+
+// Promemoria: il giorno prima (24 h; 6 h se non c'è l'ora) e 2 ore prima, a chi ha detto "ci sono"/"forse" e a chi l'ha organizzato.
+function runReminders() {
+  const now = Date.now();
+  const items = db.prepare(
+    "SELECT * FROM items WHERE date != '' AND type IN ('evento','pranzo_cena') AND date >= ?").all(localISO(new Date(now - 864e5)));
+  for (const it of items) {
+    const start = new Date(`${it.date}T${it.time || '00:00'}:00`).getTime();
+    if (!(start > now)) continue;
+    const kinds = [];
+    if (it.time && now >= start - 2 * 36e5) kinds.push('h2');
+    if (now >= start - (it.time ? 24 : 6) * 36e5) kinds.push('d1');
+    if (!kinds.length) continue;
+    const kind = kinds[0];
+    const people = new Map(); // user_id -> reazione
+    for (const r of db.prepare('SELECT user_id, value FROM reactions WHERE item_id = ?').all(it.id)) people.set(r.user_id, r.value);
+    if (!people.has(it.user_id)) people.set(it.user_id, 'going');
+    const sent = db.prepare('SELECT user_id FROM reminders_sent WHERE item_id = ? AND kind = ?').all(it.id, kind).map((r) => r.user_id);
+    const todayIso = localISO(new Date(now)), tomorrowIso = localISO(new Date(now + 864e5));
+    const when = it.date === todayIso ? 'Oggi' : it.date === tomorrowIso ? 'Domani' : prettyDate(it.date);
+    const where = it.place ? ` · ${it.place}` : '';
+    const payload = kind === 'h2'
+      ? { title: `⏰ Tra poco: ${clip(it.title, 60)}`, body: `Alle ${it.time}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` }
+      : { title: `📅 ${when}${it.time ? ' alle ' + it.time : ''}`, body: `${clip(it.title, 80)}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` };
+    const targets = [...people].filter(([uid, v]) => v !== 'no' && !sent.includes(uid)).map(([uid]) => uid);
+    if (!targets.length) continue;
+    notify(targets, 'reminders', payload);
+    const mark = db.prepare('INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,?)');
+    for (const uid of targets) for (const k of kinds) mark.run(it.id, uid, k);
+  }
+}
+// Riepilogo: la domenica dalle 18, gli appuntamenti dei prossimi 7 giorni.
+function runDigest() {
+  const now = new Date();
+  if (now.getDay() !== 0 || now.getHours() < 18) return;
+  const key = localISO(now);
+  const last = db.prepare("SELECT value FROM meta WHERE key = 'digest_sent'").get();
+  if (last && last.value === key) return;
+  db.prepare("INSERT INTO meta (key, value) VALUES ('digest_sent', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key);
+  const from = localISO(new Date(now.getTime() + 864e5)), to = localISO(new Date(now.getTime() + 7 * 864e5));
+  const items = db.prepare(
+    "SELECT * FROM items WHERE type IN ('evento','pranzo_cena') AND date >= ? AND date <= ? ORDER BY date, time").all(from, to);
+  if (!items.length) return;
+  const lines = items.slice(0, 4).map((i) => `${prettyDate(i.date)}${i.time ? ' ' + i.time : ''}: ${clip(i.title, 40)}`);
+  if (items.length > 4) lines.push(`…e altri ${items.length - 4}`);
+  notify(db.prepare('SELECT id FROM users').all().map((u) => u.id), 'digest',
+    { title: '🗓 Questa settimana', body: lines.join('\n'), url: '/#/home', tag: 'digest' });
+}
+function runScheduled() {
+  try { runReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
+}
+
 // ---------- Router API ----------
 async function handleApi(req, res, url) {
   const method = req.method;
@@ -310,7 +479,7 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/items' && method === 'GET') {
-    return send(res, 200, { items: listItems(), users: db.prepare('SELECT COUNT(*) n FROM users').get().n });
+    return send(res, 200, { items: listItems(), chat_last_id: db.prepare('SELECT COALESCE(MAX(id), 0) m FROM messages').get().m });
   }
   if (p === '/api/items' && method === 'POST') {
     const b = await readBody(req);
@@ -319,7 +488,14 @@ async function handleApi(req, res, url) {
       `INSERT INTO items (type, title, notes, date, time, place, url, extra, done, user_id)
        VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(b.type, f.title, f.notes, f.date, f.time, f.place, f.url, cleanExtra(b.type, b.extra), f.done, user.id);
-    return send(res, 201, { id: Number(r.lastInsertRowid) });
+    const id = Number(r.lastInsertRowid);
+    if (Number.isInteger(b.from_message)) db.prepare('UPDATE messages SET item_id = ? WHERE id = ? AND item_id IS NULL').run(id, b.from_message);
+    notify(db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id), 'new_item', {
+      title: TYPES[b.type].push,
+      body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? ' · ' + prettyDate(f.date) : ''}`,
+      url: `/#/${b.type}`, tag: `item-${id}`,
+    });
+    return send(res, 201, { id });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)$/))) {
     const id = Number(m[1]);
@@ -331,6 +507,7 @@ async function handleApi(req, res, url) {
       db.prepare(
         `UPDATE items SET title=?, notes=?, date=?, time=?, place=?, url=?, extra=?, done=?, updated_at=datetime('now') WHERE id=?`)
         .run(f.title, f.notes, f.date, f.time, f.place, f.url, cleanExtra(it.type, b.extra), f.done, id);
+      if (f.date !== it.date || f.time !== it.time) db.prepare('DELETE FROM reminders_sent WHERE item_id = ?').run(id);
       return send(res, 200, { ok: true });
     }
     if (method === 'DELETE') {
@@ -372,6 +549,12 @@ async function handleApi(req, res, url) {
       const body = str(b.body, MAX.comment);
       if (!body) throw new HttpError(400, 'Scrivi qualcosa');
       db.prepare('INSERT INTO comments (item_id, user_id, body) VALUES (?,?,?)').run(it.id, user.id, body);
+      const others = [it.user_id, ...db.prepare('SELECT DISTINCT user_id FROM comments WHERE item_id = ?').all(it.id).map((c) => c.user_id)]
+        .filter((uid) => uid !== user.id);
+      notify(others, 'comments', {
+        title: `💬 ${user.display_name} ha commentato`, body: `“${clip(it.title, 50)}”: ${clip(body, 100)}`,
+        url: `/#/${it.type}`, tag: `comment-${it.id}`,
+      });
       return send(res, 201, { ok: true });
     }
   }
@@ -381,6 +564,83 @@ async function handleApi(req, res, url) {
     assertCanEdit(user, c.user_id);
     db.prepare('DELETE FROM comments WHERE id = ?').run(c.id);
     return send(res, 200, { ok: true });
+  }
+
+  // ----- Chat -----
+  if (p === '/api/chat' && method === 'GET') {
+    const after = Number(url.searchParams.get('after')) || 0, before = Number(url.searchParams.get('before')) || 0;
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 60, 1), CHAT_MAX);
+    const base = `SELECT m.id, m.user_id, m.body, m.created_at, m.item_id, u.display_name AS author,
+        i.type AS item_type, i.title AS item_title
+      FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN items i ON i.id = m.item_id`;
+    let rows;
+    if (after > 0) rows = db.prepare(`${base} WHERE m.id > ? ORDER BY m.id LIMIT 200`).all(after);
+    else if (before > 0) rows = db.prepare(`${base} WHERE m.id < ? ORDER BY m.id DESC LIMIT ?`).all(before, limit).reverse();
+    else rows = db.prepare(`${base} ORDER BY m.id DESC LIMIT ?`).all(limit).reverse();
+    return send(res, 200, { messages: rows, limit });
+  }
+  if (p === '/api/chat' && method === 'POST') {
+    const b = await readBody(req);
+    const body = str(b.body, 2000);
+    if (!body) throw new HttpError(400, 'Scrivi qualcosa');
+    const hits = (chatHits.get(user.id) || []).filter((t) => t > Date.now() - 10000);
+    if (hits.length >= 15) throw new HttpError(429, 'Piano, stai scrivendo troppo in fretta');
+    hits.push(Date.now()); chatHits.set(user.id, hits);
+    const r = db.prepare('INSERT INTO messages (user_id, body) VALUES (?,?)').run(user.id, body);
+    // tiene solo gli ultimi CHAT_MAX messaggi
+    db.prepare('DELETE FROM messages WHERE id <= (SELECT id FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?)').run(CHAT_MAX);
+    notify(db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id), 'chat',
+      { title: `💬 ${user.display_name}`, body: clip(body, 120), url: '/#/chat', tag: 'chat' });
+    return send(res, 201, { id: Number(r.lastInsertRowid) });
+  }
+  if ((m = p.match(/^\/api\/chat\/(\d+)$/)) && method === 'DELETE') {
+    const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(m[1]));
+    if (!msg) throw new HttpError(404, 'Messaggio non trovato');
+    assertCanEdit(user, msg.user_id);
+    db.prepare('DELETE FROM messages WHERE id = ?').run(msg.id);
+    return send(res, 200, { ok: true });
+  }
+
+  // ----- Notifiche push -----
+  if (p === '/api/push/config' && method === 'GET') {
+    return send(res, 200, { publicKey: vapid.publicKey, prefs: getPrefs(user.id) });
+  }
+  if (p === '/api/push/prefs' && method === 'PUT') {
+    const b = await readBody(req);
+    const cur = getPrefs(user.id);
+    const v = Object.fromEntries(PREFS.map((k) => [k, (b[k] === undefined ? cur[k] : !!b[k]) ? 1 : 0]));
+    db.prepare(
+      `INSERT INTO push_prefs (user_id, ${PREFS.join(', ')}) VALUES (?,${PREFS.map(() => '?').join(',')})
+       ON CONFLICT(user_id) DO UPDATE SET ${PREFS.map((k) => `${k}=excluded.${k}`).join(', ')}`)
+      .run(user.id, ...PREFS.map((k) => v[k]));
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/subscribe' && method === 'POST') {
+    const b = await readBody(req);
+    const keys = b.keys || {};
+    const endpoint = typeof b.endpoint === 'string' ? b.endpoint : '';
+    const okKeys = typeof keys.p256dh === 'string' && typeof keys.auth === 'string' &&
+      Buffer.from(keys.p256dh, 'base64url').length === 65 && Buffer.from(keys.auth, 'base64url').length === 16;
+    if (!validEndpoint(endpoint) || !okKeys) throw new HttpError(400, 'Iscrizione non valida');
+    const n = db.prepare('SELECT COUNT(*) n FROM push_subs WHERE user_id = ? AND endpoint != ?').get(user.id, endpoint).n;
+    if (n >= 10) throw new HttpError(400, 'Troppi dispositivi collegati');
+    db.prepare(
+      `INSERT INTO push_subs (user_id, endpoint, p256dh, auth) VALUES (?,?,?,?)
+       ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth`)
+      .run(user.id, endpoint, keys.p256dh, keys.auth);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/unsubscribe' && method === 'POST') {
+    const b = await readBody(req);
+    db.prepare('DELETE FROM push_subs WHERE user_id = ? AND endpoint = ?').run(user.id, str(b.endpoint, 1000));
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/test' && method === 'POST') {
+    const n = db.prepare('SELECT COUNT(*) n FROM push_subs WHERE user_id = ?').get(user.id).n;
+    if (!n) throw new HttpError(400, 'Nessun dispositivo collegato');
+    const subs = db.prepare('SELECT * FROM push_subs WHERE user_id = ?').all(user.id);
+    await Promise.allSettled(subs.map((s) => sendPush(s, { title: '🔔 Bauswi', body: 'Le notifiche funzionano!', url: '/#/home', tag: 'test' })));
+    return send(res, 200, { ok: true, devices: n });
   }
 
   // ----- Admin -----
@@ -447,7 +707,7 @@ function serveStatic(req, res, url) {
   const ext = path.extname(file);
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control': ext === '.html' || rel === '/sw.js' ? 'no-cache' : 'public, max-age=300',
   });
   fs.createReadStream(file).pipe(res);
 }
@@ -471,5 +731,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 bootstrapAdmin();
+setInterval(runScheduled, 60e3).unref();
+setTimeout(runScheduled, 15e3).unref();
 server.listen(PORT, () => console.log(`Bauswi in ascolto su http://0.0.0.0:${PORT}`));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(); db.close(); process.exit(0); });
