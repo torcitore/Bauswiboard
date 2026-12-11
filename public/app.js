@@ -204,19 +204,33 @@ function notifSection() {
 }
 
 // ---------- Altezza visibile (con la tastiera aperta) ----------
+// Android/Chrome: nella chat la tastiera "copre" la pagina (VirtualKeyboard API) e ne leggo l'altezza esatta:
+// così non c'è doppio ridimensionamento (che lasciava uno spazio vuoto sopra la tastiera nelle app installate).
+// Altri browser (iPhone): uso la visualViewport.
+const vk = navigator.virtualKeyboard || null;
 function syncViewport() {
-  const vv = window.visualViewport;
   const root = document.documentElement;
+  const inChat = document.body.classList.contains('in-chat');
+  if (vk) vk.overlaysContent = inChat;
+  if (vk && inChat) {
+    const kb = Math.round(vk.boundingRect.height);
+    root.classList.add('vk');
+    root.style.setProperty('--kb', kb + 'px');
+    document.body.classList.toggle('kb-open', kb > 100);
+    return;
+  }
+  root.classList.remove('vk');
+  const vv = window.visualViewport;
   root.style.setProperty('--app-h', (vv ? vv.height : window.innerHeight) + 'px');
   root.style.setProperty('--app-top', (vv ? vv.offsetTop : 0) + 'px');
   document.body.classList.toggle('kb-open', !!vv && window.innerHeight - vv.height > 150);
 }
+if (vk) vk.addEventListener('geometrychange', syncViewport);
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncViewport);
   window.visualViewport.addEventListener('scroll', syncViewport);
 }
 window.addEventListener('resize', syncViewport);
-syncViewport();
 
 // ---------- Avvio ----------
 async function boot() {
@@ -240,6 +254,7 @@ async function boot() {
 // ---------- Render ----------
 function render() {
   document.body.classList.toggle('in-chat', !!state.user && state.route === 'chat');
+  syncViewport();
   app.replaceChildren();
   if (!state.user) return app.append(loginView());
   app.append(shell());

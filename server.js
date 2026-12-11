@@ -707,7 +707,7 @@ function serveStatic(req, res, url) {
   const ext = path.extname(file);
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' || rel === '/sw.js' ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=86400',  // codice sempre aggiornato
   });
   fs.createReadStream(file).pipe(res);
 }
