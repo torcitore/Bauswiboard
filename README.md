@@ -6,6 +6,7 @@ Accesso con nome utente + password; gli utenti li crea l'amministratore dall'app
 Zero dipendenze npm: Node 22.13+ (usa `node:sqlite`), database SQLite in `data/`.
 
 ## Avvio con Docker
+    mkdir -p data   # creala tu, così resta di tuo utente (il container usa l'uid 1000)
     docker compose up -d --build
     docker compose logs bauswi   # al primo avvio mostra la password di "admin"
 
