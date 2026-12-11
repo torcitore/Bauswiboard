@@ -137,7 +137,7 @@ const failures = new Map(); // chiave -> {n, until}
 const LOCK_AFTER = 6, LOCK_MS = 15 * 60e3;
 function clientIp(req) {
   if (TRUST_PROXY) {
-    const f = req.headers['cf-connecting-ip'] || (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const f = (req.headers['x-forwarded-for'] || '').split(',')[0].trim();
     if (f) return f;
   }
   return req.socket.remoteAddress || '?';

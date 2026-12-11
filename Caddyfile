@@ -1,0 +1,10 @@
+{
+	# 80 pubblica -> Caddy (verifica ACME HTTP-01), 9443 pubblica -> il sito
+	http_port 80
+	https_port 9443
+}
+
+nicchibau.ddns.net:9443 {
+	encode zstd gzip
+	reverse_proxy bauswi:3000
+}

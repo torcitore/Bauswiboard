@@ -3,12 +3,28 @@ services:
     build: .
     container_name: bauswi
     restart: unless-stopped
-    ports:
-      # porta pubblica:porta interna — cambia la prima se serve
-      - "${BAUSWI_PORT:-3000}:3000"
+    expose:
+      - "3000"
     environment:
-      # metti 1 solo se servi Bauswi dietro HTTPS (proxy/tunnel)
-      COOKIE_SECURE: "${COOKIE_SECURE:-0}"
-      TRUST_PROXY: "${TRUST_PROXY:-0}"
+      COOKIE_SECURE: "1"   # dietro Caddy si naviga in HTTPS
+      TRUST_PROXY: "1"     # l'IP reale del client arriva da Caddy (X-Forwarded-For)
     volumes:
       - ./data:/data
+
+  caddy:
+    image: caddy:2
+    container_name: bauswi-caddy
+    restart: unless-stopped
+    depends_on:
+      - bauswi
+    ports:
+      - "80:80"      # serve solo per ottenere/rinnovare il certificato
+      - "9443:9443"  # il sito, in HTTPS
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
