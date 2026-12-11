@@ -1,0 +1,506 @@
+'use strict';
+// Bauswi — frontend. Nessun innerHTML: tutto il testo passa da textContent (sicuro contro XSS).
+
+const TYPES = {
+  evento: {
+    label: 'Eventi', one: 'Evento', icon: '🎉', dated: true, hint: 'Feste, uscite, tornei, gite…',
+    rsvp: true, fields: ['date', 'time', 'place', 'url', 'notes'],
+  },
+  pranzo_cena: {
+    label: 'Pranzi & cene', one: 'Pranzo / cena', icon: '🍽️', dated: true, hint: 'Già organizzati',
+    rsvp: true, fields: ['date', 'time', 'place', 'momento', 'notes'],
+  },
+  ristorante: {
+    label: 'Ristoranti', one: 'Ristorante', icon: '🍕', hint: 'Da provare',
+    like: 'Ci voglio andare', doneLabel: 'Provato', fields: ['place', 'cucina', 'url', 'notes'],
+  },
+  posto: {
+    label: 'Posti', one: 'Posto', icon: '📍', hint: 'Dove andare',
+    like: 'Ci voglio andare', doneLabel: 'Visitato', fields: ['place', 'url', 'notes'],
+  },
+  ricetta: {
+    label: 'Ricette', one: 'Ricetta', icon: '🥘', hint: 'Da condividere',
+    like: 'Da provare', fields: ['ingredienti', 'procedimento', 'url', 'notes'],
+  },
+  film_serie: {
+    label: 'Film & serie', one: 'Film / serie', icon: '🎬', hint: 'Consigli',
+    like: 'Lo voglio vedere', doneLabel: 'Visto', fields: ['tipo', 'piattaforma', 'url', 'notes'],
+  },
+  altro: {
+    label: 'Altro', one: 'Idea', icon: '💡', hint: 'Tutto il resto',
+    like: 'Mi piace', fields: ['date', 'url', 'notes'],
+  },
+};
+const FIELD = {
+  date: { label: 'Data', input: 'date' },
+  time: { label: 'Ora', input: 'time' },
+  place: { label: 'Luogo / indirizzo', input: 'text', ph: 'es. Da Mario, via Roma 3' },
+  url: { label: 'Link (facoltativo)', input: 'url', ph: 'https://…' },
+  notes: { label: 'Note', input: 'textarea', ph: 'Scrivi qui i dettagli…' },
+  cucina: { label: 'Tipo di cucina', input: 'text', extra: true, ph: 'es. pizza, sushi, trattoria' },
+  momento: { label: 'Momento', input: 'select', extra: true, options: ['Pranzo', 'Cena', 'Aperitivo', 'Colazione', 'Brunch'] },
+  ingredienti: { label: 'Ingredienti', input: 'textarea', extra: true, ph: 'Uno per riga' },
+  procedimento: { label: 'Procedimento', input: 'textarea', extra: true },
+  tipo: { label: 'Cos’è?', input: 'select', extra: true, options: ['Film', 'Serie TV', 'Documentario', 'Altro'] },
+  piattaforma: { label: 'Dove si guarda', input: 'text', extra: true, ph: 'es. Netflix, cinema, Prime' },
+};
+const RSVP = [
+  ['going', '✅ Ci sono'],
+  ['maybe', '🤔 Forse'],
+  ['no', '❌ Non posso'],
+];
+
+const state = { user: null, items: [], route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
+const app = document.getElementById('app');
+
+// ---------- Utilità ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method, credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && url !== '/api/login' && state.user) { state.user = null; render(); throw new Error('Sessione scaduta, accedi di nuovo'); }
+  if (!res.ok) throw new Error(data.error || 'Errore imprevisto');
+  return data;
+}
+function toast(msg) {
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 2600);
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function fmtDate(date, time) {
+  if (!date) return '';
+  const [y, m, d] = date.split('-').map(Number);
+  const s = new Date(y, m - 1, d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'long', year: y === new Date().getFullYear() ? undefined : 'numeric' });
+  return time ? `${s} · ${time}` : s;
+}
+const initial = (u) => (u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
+function safeUrl(u) { return /^https?:\/\//i.test(u) ? u : null; }
+function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } }
+
+// ---------- Dati ----------
+async function loadItems() {
+  const { items } = await api('GET', '/api/items');
+  state.items = items;
+}
+async function refresh() {
+  try { await loadItems(); render(); } catch (e) { toast(e.message); }
+}
+
+// ---------- Avvio ----------
+async function boot() {
+  try {
+    const { user } = await api('GET', '/api/me');
+    state.user = user;
+    await loadItems();
+  } catch { state.user = null; }
+  window.addEventListener('hashchange', () => { state.route = location.hash.slice(2) || 'home'; state.search = ''; window.scrollTo(0, 0); render(); });
+  state.route = location.hash.slice(2) || 'home';
+  render();
+  setInterval(() => {
+    if (!state.user || document.hidden || document.querySelector('.overlay')) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    loadItems().then(render).catch(() => {});
+  }, 30000);
+}
+
+// ---------- Render ----------
+function render() {
+  app.replaceChildren();
+  if (!state.user) return app.append(loginView());
+  app.append(shell());
+}
+
+function loginView() {
+  const err = h('div', { class: 'error hidden', role: 'alert' });
+  const user = h('input', { type: 'text', id: 'u', autocomplete: 'username', autocapitalize: 'none', autocorrect: 'off', required: true, autofocus: true });
+  const pass = h('input', { type: 'password', id: 'p', autocomplete: 'current-password', required: true });
+  const btn = h('button', { class: 'btn block', type: 'submit' }, 'Entra');
+  const form = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      btn.disabled = true; err.classList.add('hidden');
+      try {
+        const { user: u } = await api('POST', '/api/login', { username: user.value, password: pass.value });
+        state.user = u;
+        await loadItems();
+        render();
+      } catch (ex) {
+        err.textContent = ex.message; err.classList.remove('hidden'); btn.disabled = false; pass.value = ''; pass.focus();
+      }
+    },
+  },
+  h('label', { for: 'u' }, 'Nome utente'), user,
+  h('label', { for: 'p' }, 'Password'), pass,
+  err, btn);
+  return h('div', { class: 'login-wrap' },
+    h('div', { class: 'login-card' },
+      h('div', { class: 'logo' }, 'Bauswi'),
+      h('p', { class: 'sub' }, 'La bacheca di tutti noi'),
+      form));
+}
+
+function shell() {
+  const route = state.route;
+  const tabs = [['home', '🏠 Home'], ...Object.entries(TYPES).map(([k, t]) => [k, `${t.icon} ${t.label}`])];
+  if (state.user.is_admin) tabs.push(['admin', '⚙️ Utenti']);
+  const nav = h('nav', { class: 'tabs' }, tabs.map(([k, label]) =>
+    h('a', { href: `#/${k}`, class: k === route ? 'active' : '', 'aria-current': k === route ? 'page' : false }, label)));
+  const header = h('header', { class: 'top' },
+    h('div', { class: 'top-inner' },
+      h('a', { class: 'logo', href: '#/home' }, 'Bauswi'),
+      h('div', { class: 'who' },
+        h('span', { class: 'muted' }, state.user.display_name),
+        h('button', { class: 'avatar', title: 'Il mio account', 'aria-label': 'Il mio account', onclick: accountModal }, initial(state.user)))),
+    nav);
+  let main;
+  if (route === 'admin' && state.user.is_admin) main = adminView();
+  else if (TYPES[route]) main = listView(route);
+  else main = homeView();
+  const wrap = h('div', {}, header, h('main', {}, main));
+  if (TYPES[route]) wrap.append(h('button', { class: 'btn fab', onclick: () => itemModal(route) }, `＋ ${TYPES[route].one}`));
+  return wrap;
+}
+
+// ---------- Home ----------
+function upcoming() {
+  const t = today();
+  return state.items
+    .filter((i) => TYPES[i.type].dated && i.date >= t)
+    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+}
+function homeView() {
+  const frag = h('div', {});
+  const first = state.user.display_name.split(' ')[0];
+  frag.append(h('h1', {}, `Ciao ${first}! 👋`), h('p', { class: 'muted' }, 'Cosa vuoi condividere oggi?'));
+  frag.append(h('div', { class: 'tiles' }, Object.entries(TYPES).map(([k, t]) =>
+    h('button', { class: 'tile', onclick: () => itemModal(k) },
+      h('span', { class: 'ic' }, t.icon), h('b', {}, `＋ ${t.one}`), h('small', {}, t.hint)))));
+
+  const up = upcoming().slice(0, 6);
+  frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
+  frag.append(up.length ? h('div', { class: 'list' }, up.map(card)) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
+
+  const recent = state.items.slice(0, 8);
+  frag.append(h('h2', { class: 'section' }, '🆕 Ultime novità'));
+  frag.append(recent.length ? h('div', { class: 'list' }, recent.map(card)) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
+  return frag;
+}
+
+// ---------- Liste ----------
+function listView(type) {
+  const T = TYPES[type];
+  const f = state.filter[type] || (T.dated ? 'next' : 'all');
+  const setF = (v) => { state.filter[type] = v; render(); };
+  const chips = T.dated
+    ? [['next', 'Prossimi'], ['past', 'Passati'], ['all', 'Tutti']]
+    : T.doneLabel ? [['all', 'Tutti'], ['todo', 'Da fare'], ['done', T.doneLabel]] : [];
+  const search = h('input', {
+    type: 'text', placeholder: 'Cerca…', value: state.search, 'aria-label': 'Cerca',
+    oninput: (e) => { state.search = e.target.value; renderList(); },
+  });
+  const listBox = h('div', {});
+  const renderList = () => {
+    const q = state.search.trim().toLowerCase();
+    const t = today();
+    let items = state.items.filter((i) => i.type === type);
+    if (T.dated) {
+      if (f === 'next') items = items.filter((i) => !i.date || i.date >= t);
+      if (f === 'past') items = items.filter((i) => i.date && i.date < t);
+      items.sort((a, b) => f === 'past' ? (b.date + b.time).localeCompare(a.date + a.time) : (a.date || '9').concat(a.time).localeCompare((b.date || '9').concat(b.time)));
+    } else {
+      if (f === 'todo') items = items.filter((i) => !i.done);
+      if (f === 'done') items = items.filter((i) => i.done);
+    }
+    if (q) items = items.filter((i) => [i.title, i.notes, i.place, i.author, ...Object.values(i.extra)].join(' ').toLowerCase().includes(q));
+    listBox.replaceChildren(items.length
+      ? h('div', { class: 'list' }, items.map(card))
+      : h('div', { class: 'empty' }, q ? 'Nessun risultato.' : `Ancora nulla qui. Premi “＋ ${T.one}” per aggiungere!`));
+  };
+  renderList();
+  return h('div', {},
+    h('div', { class: 'page-head' }, h('h1', {}, `${T.icon} ${T.label}`)),
+    h('div', { class: 'filters' }, search, chips.map(([k, l]) => h('button', { class: 'chip' + (f === k ? ' on' : ''), onclick: () => setF(k) }, l))),
+    listBox);
+}
+
+// ---------- Scheda ----------
+function card(it) {
+  const T = TYPES[it.type];
+  const me = state.user;
+  const canEdit = me.is_admin || me.id === it.user_id;
+  const past = T.dated && it.date && it.date < today();
+  const meta = [];
+  if (it.date) meta.push(h('span', {}, '🗓 ' + fmtDate(it.date, it.time)));
+  if (it.place) meta.push(h('span', {}, '📍 ' + it.place));
+  if (it.extra.momento) meta.push(h('span', {}, '🕑 ' + it.extra.momento));
+  if (it.extra.cucina) meta.push(h('span', {}, '🍴 ' + it.extra.cucina));
+  if (it.extra.tipo) meta.push(h('span', {}, '🎞 ' + it.extra.tipo));
+  if (it.extra.piattaforma) meta.push(h('span', {}, '📺 ' + it.extra.piattaforma));
+  const link = safeUrl(it.url);
+
+  const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
+    h('div', { class: 'card-head' },
+      h('div', { class: 'card-ic', 'aria-hidden': 'true' }, T.icon),
+      h('div', { class: 'card-title' },
+        h('h3', {}, it.title, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null),
+        meta.length ? h('div', { class: 'meta' }, meta) : null),
+      canEdit ? h('button', { class: 'menu-btn', 'aria-label': 'Modifica', title: 'Modifica', onclick: () => itemModal(it.type, it) }, '✏️') : null),
+    it.notes ? h('p', { class: 'notes' }, it.notes) : null,
+    it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
+    it.extra.procedimento ? h('div', { class: 'extra' }, h('b', {}, 'Procedimento'), h('div', {}, it.extra.procedimento)) : null,
+    link ? h('p', { class: 'notes' }, h('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, '🔗 ' + hostOf(link))) : null);
+
+  // Reazioni
+  const actions = h('div', { class: 'actions' });
+  const react = async (value) => {
+    const mine = it.reactions.find((r) => r.user_id === me.id);
+    try { await api('PUT', `/api/items/${it.id}/reaction`, { value: mine && mine.value === value ? null : value }); await refresh(); } catch (e) { toast(e.message); }
+  };
+  if (T.rsvp) {
+    for (const [v, label] of RSVP) {
+      const n = it.reactions.filter((r) => r.value === v).length;
+      const on = it.reactions.some((r) => r.user_id === me.id && r.value === v);
+      actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react(v), 'aria-pressed': on }, n ? `${label} · ${n}` : label));
+    }
+  } else {
+    const likes = it.reactions.filter((r) => r.value === 'like');
+    const on = likes.some((r) => r.user_id === me.id);
+    actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react('like'), 'aria-pressed': on }, `👍 ${T.like}${likes.length ? ' · ' + likes.length : ''}`));
+  }
+  if (T.doneLabel) {
+    actions.append(h('button', {
+      class: 'chip' + (it.done ? ' on-ok' : ''), 'aria-pressed': it.done,
+      onclick: async () => { try { await api('PUT', `/api/items/${it.id}/done`, { done: !it.done }); await refresh(); } catch (e) { toast(e.message); } },
+    }, (it.done ? '✓ ' : '') + T.doneLabel));
+  }
+  const open = state.openComments.has(it.id);
+  actions.append(h('button', {
+    class: 'chip' + (open ? ' on' : ''),
+    onclick: () => { open ? state.openComments.delete(it.id) : state.openComments.add(it.id); render(); },
+  }, `💬 ${it.comment_count || 'Commenta'}`));
+  el.append(actions);
+
+  const names = (v) => it.reactions.filter((r) => r.value === v).map((r) => r.name);
+  if (T.rsvp) {
+    const lines = [['going', 'Ci sono'], ['maybe', 'Forse'], ['no', 'Non possono']].map(([v, l]) => names(v).length ? `${l}: ${names(v).join(', ')}` : null).filter(Boolean);
+    if (lines.length) el.append(h('div', { class: 'people' }, lines.join(' — ')));
+  } else if (names('like').length) {
+    el.append(h('div', { class: 'people' }, names('like').join(', ')));
+  }
+  el.append(h('div', { class: 'byline' }, `Aggiunto da ${it.author}`));
+  if (open) el.append(commentsBox(it));
+  return el;
+}
+
+function commentsBox(it) {
+  const box = h('div', { class: 'comments' }, h('small', { class: 'muted' }, 'Caricamento…'));
+  const load = async () => {
+    try {
+      const { comments } = await api('GET', `/api/items/${it.id}/comments`);
+      const input = h('input', { type: 'text', placeholder: 'Scrivi un commento…', maxlength: 1000, 'aria-label': 'Commento' });
+      const form = h('form', {
+        class: 'comment-form',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          if (!input.value.trim()) return;
+          try { await api('POST', `/api/items/${it.id}/comments`, { body: input.value }); await refresh(); } catch (ex) { toast(ex.message); }
+        },
+      }, input, h('button', { class: 'btn small', type: 'submit' }, 'Invia'));
+      box.replaceChildren(
+        ...comments.map((c) => h('div', { class: 'comment' },
+          h('div', {}, h('small', {}, c.author + ' · ' + new Date(c.created_at.replace(' ', 'T') + 'Z').toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })), h('p', {}, c.body)),
+          (state.user.is_admin || state.user.id === c.user_id)
+            ? h('button', { class: 'menu-btn', 'aria-label': 'Elimina commento', onclick: async () => { try { await api('DELETE', `/api/comments/${c.id}`); await refresh(); } catch (ex) { toast(ex.message); } } }, '🗑')
+            : null)),
+        form);
+    } catch (e) { box.textContent = e.message; }
+  };
+  load();
+  return box;
+}
+
+// ---------- Modali ----------
+function modal(content) {
+  const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) close(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, content));
+  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  document.body.append(overlay);
+  const first = overlay.querySelector('input:not([type=checkbox]), textarea, select');
+  if (first) first.focus();
+  return close;
+}
+
+function itemModal(type, existing) {
+  const T = TYPES[type];
+  const inputs = {};
+  const err = h('div', { class: 'error hidden', role: 'alert' });
+  const rows = [];
+  for (const key of ['title', ...T.fields]) {
+    const F = key === 'title' ? { label: 'Titolo', input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : '' } : FIELD[key];
+    const val = key === 'title' ? existing?.title : F.extra ? existing?.extra[key] : existing?.[key];
+    let el;
+    if (F.input === 'textarea') el = h('textarea', { id: 'f-' + key, placeholder: F.ph || false, value: val || '', maxlength: 5000 });
+    else if (F.input === 'select') {
+      el = h('select', { id: 'f-' + key }, h('option', { value: '' }, '—'), F.options.map((o) => h('option', { value: o, selected: o === val }, o)));
+    } else el = h('input', { id: 'f-' + key, type: F.input, placeholder: F.ph || false, value: val || '', maxlength: key === 'title' ? 120 : 500, required: key === 'title' });
+    inputs[key] = el;
+    rows.push([key, h('div', {}, h('label', { for: 'f-' + key }, F.label), el)]);
+  }
+  // date + ora affiancate
+  const body = [];
+  for (let i = 0; i < rows.length; i++) {
+    const [k, node] = rows[i];
+    if (k === 'date' && rows[i + 1]?.[0] === 'time') { body.push(h('div', { class: 'row' }, node, rows[i + 1][1])); i++; } else body.push(node);
+  }
+  let doneBox = null;
+  if (T.doneLabel) {
+    doneBox = h('input', { type: 'checkbox', id: 'f-done', checked: !!existing?.done });
+    body.push(h('label', { class: 'check', for: 'f-done' }, doneBox, `Già ${T.doneLabel.toLowerCase()}`));
+  }
+  const save = h('button', { class: 'btn', type: 'submit' }, existing ? 'Salva' : 'Aggiungi');
+  let close;
+  const form = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const payload = { type, extra: {}, done: doneBox ? doneBox.checked : false };
+      for (const [k, el] of Object.entries(inputs)) {
+        if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
+      }
+      save.disabled = true; err.classList.add('hidden');
+      try {
+        if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);
+        close();
+        toast(existing ? 'Salvato ✓' : 'Aggiunto ✓');
+        if (!existing && state.route !== type) location.hash = `#/${type}`;
+        await refresh();
+      } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); save.disabled = false; }
+    },
+  }, ...body, err,
+  h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => close() }, 'Annulla'), save));
+  const parts = [h('h2', {}, `${T.icon} ${existing ? 'Modifica' : 'Nuovo'}: ${T.one.toLowerCase()}`), form];
+  if (existing) {
+    parts.push(h('div', { class: 'modal-actions' }, h('button', {
+      class: 'btn danger', type: 'button',
+      onclick: async () => {
+        if (!confirm(`Eliminare “${existing.title}”?`)) return;
+        try { await api('DELETE', `/api/items/${existing.id}`); close(); toast('Eliminato'); await refresh(); } catch (ex) { toast(ex.message); }
+      },
+    }, '🗑 Elimina')));
+  }
+  close = modal(parts);
+}
+
+function accountModal() {
+  const err = h('div', { class: 'error hidden', role: 'alert' });
+  const oldp = h('input', { type: 'password', id: 'op', autocomplete: 'current-password', required: true });
+  const newp = h('input', { type: 'password', id: 'np', autocomplete: 'new-password', required: true, minlength: 8 });
+  let close;
+  const form = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.classList.add('hidden');
+      try { await api('POST', '/api/me/password', { old_password: oldp.value, new_password: newp.value }); close(); toast('Password cambiata ✓'); }
+      catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+    },
+  },
+  h('label', { for: 'op' }, 'Password attuale'), oldp,
+  h('label', { for: 'np' }, 'Nuova password (min. 8 caratteri)'), newp, err,
+  h('div', { class: 'modal-actions' }, h('button', { class: 'btn', type: 'submit' }, 'Cambia password')));
+  close = modal([
+    h('h2', {}, state.user.display_name), h('p', { class: 'muted' }, `@${state.user.username}${state.user.is_admin ? ' · amministratore' : ''}`),
+    form,
+    h('div', { class: 'modal-actions' },
+      h('button', { class: 'btn ghost', onclick: async () => { try { await api('POST', '/api/logout'); } catch {} state.user = null; state.items = []; close(); render(); } }, 'Esci'),
+      h('button', { class: 'btn ghost', onclick: () => close() }, 'Chiudi')),
+  ]);
+}
+
+function passwordModal(username, password, title) {
+  const full = `Bauswi\nUtente: ${username}\nPassword: ${password}`;
+  const close = modal([
+    h('h2', {}, title),
+    h('p', { class: 'muted' }, `Utente: ${username}. Questa password viene mostrata una sola volta: copiala e mandala alla persona.`),
+    h('div', { class: 'pwbox' }, password),
+    h('div', { class: 'modal-actions' },
+      h('button', { class: 'btn soft', onclick: async () => { try { await navigator.clipboard.writeText(full); toast('Copiato ✓'); } catch { toast('Seleziona e copia a mano'); } } }, '📋 Copia credenziali'),
+      h('button', { class: 'btn', onclick: () => close() }, 'Fatto')),
+  ]);
+}
+
+// ---------- Admin ----------
+function adminView() {
+  const box = h('div', {}, h('div', { class: 'page-head' }, h('h1', {}, '⚙️ Utenti')), h('p', { class: 'muted' }, 'Caricamento…'));
+  const load = async () => {
+    try {
+      const { users } = await api('GET', '/api/admin/users');
+      const err = h('div', { class: 'error hidden', role: 'alert' });
+      const un = h('input', { type: 'text', id: 'nu', placeholder: 'es. mario', autocapitalize: 'none', required: true, maxlength: 32 });
+      const dn = h('input', { type: 'text', id: 'nd', placeholder: 'es. Mario Rossi', maxlength: 60 });
+      const adm = h('input', { type: 'checkbox', id: 'na' });
+      const form = h('form', {
+        class: 'card',
+        onsubmit: async (e) => {
+          e.preventDefault(); err.classList.add('hidden');
+          try {
+            const r = await api('POST', '/api/admin/users', { username: un.value, display_name: dn.value, is_admin: adm.checked });
+            passwordModal(r.username, r.password, 'Utente creato ✓');
+            load();
+          } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+        },
+      },
+      h('h3', {}, 'Nuovo utente'),
+      h('label', { for: 'nu' }, 'Nome utente (per l’accesso)'), un,
+      h('label', { for: 'nd' }, 'Nome da mostrare'), dn,
+      h('label', { class: 'check', for: 'na' }, adm, 'Amministratore'),
+      err,
+      h('button', { class: 'btn block', type: 'submit' }, 'Crea e genera password'));
+      const list = h('div', { class: 'card' }, users.map((u) => h('div', { class: 'user-row' },
+        h('div', {}, h('b', {}, u.display_name), u.is_admin ? h('span', { class: 'badge' }, 'admin') : null, h('div', { class: 'muted' }, '@' + u.username)),
+        h('div', { class: 'user-actions' },
+          h('button', {
+            class: 'btn small ghost',
+            onclick: async () => {
+              if (!confirm(`Generare una nuova password per ${u.username}? Quella vecchia smetterà di funzionare.`)) return;
+              try { const r = await api('POST', `/api/admin/users/${u.id}/reset`); passwordModal(r.username, r.password, 'Nuova password'); } catch (ex) { toast(ex.message); }
+            },
+          }, '🔑 Reset'),
+          h('button', {
+            class: 'btn small ghost',
+            onclick: async () => { try { await api('PATCH', `/api/admin/users/${u.id}`, { is_admin: !u.is_admin }); load(); } catch (ex) { toast(ex.message); } },
+          }, u.is_admin ? 'Togli admin' : 'Rendi admin'),
+          u.id === state.user.id ? null : h('button', {
+            class: 'btn small danger',
+            onclick: async () => {
+              if (!confirm(`Eliminare ${u.username}? Verranno eliminati anche tutti i suoi contenuti.`)) return;
+              try { await api('DELETE', `/api/admin/users/${u.id}`); load(); } catch (ex) { toast(ex.message); }
+            },
+          }, 'Elimina')))));
+      box.replaceChildren(h('div', { class: 'page-head' }, h('h1', {}, '⚙️ Utenti')), form, h('h2', { class: 'section' }, `Utenti (${users.length})`), list);
+    } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  load();
+  return box;
+}
+
+boot();

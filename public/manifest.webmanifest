@@ -1,0 +1,9 @@
+{
+  "name": "Bauswi",
+  "short_name": "Bauswi",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff8f0",
+  "theme_color": "#e4572e",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

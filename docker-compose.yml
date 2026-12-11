@@ -1,0 +1,14 @@
+services:
+  bauswi:
+    build: .
+    container_name: bauswi
+    restart: unless-stopped
+    ports:
+      # porta pubblica:porta interna — cambia la prima se serve
+      - "${BAUSWI_PORT:-3000}:3000"
+    environment:
+      # metti 1 solo se servi Bauswi dietro HTTPS (proxy/tunnel)
+      COOKIE_SECURE: "${COOKIE_SECURE:-0}"
+      TRUST_PROXY: "${TRUST_PROXY:-0}"
+    volumes:
+      - ./data:/data
