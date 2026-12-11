@@ -122,10 +122,9 @@ h2.section { font-size: 1.1rem; margin: 26px 0 10px; }
 .notif .check { margin: 10px 0 0; font-size: .93rem; }
 
 /* Chat */
-main.chat-main { padding-bottom: 0; }
 .chat-hint { margin: 0 0 8px; font-size: .88rem; }
-.more-wrap { text-align: center; }
-.msgs { display: flex; flex-direction: column; gap: 3px; padding: 6px 0 12px; min-height: 40vh; }
+.msgs { display: flex; flex-direction: column; gap: 3px; padding: 6px 0 12px; }
+.msgs .more { align-self: center; flex: none; margin-bottom: 6px; }
 .day { text-align: center; margin: 14px 0 6px; }
 .day span { background: var(--accent-soft); color: var(--accent); font-size: .78rem; font-weight: 700; padding: 3px 12px; border-radius: 999px; text-transform: capitalize; }
 .msg { display: flex; flex-direction: column; max-width: 82%; }
@@ -141,7 +140,7 @@ main.chat-main { padding-bottom: 0; }
 @media (pointer: coarse) { .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }
 .msg-time { font-size: .7rem; color: var(--muted); margin: 1px 6px 0; }
 .msg-link { font-size: .82rem; font-weight: 600; text-decoration: none; background: var(--accent-soft); color: var(--accent); padding: 3px 10px; border-radius: 999px; margin-top: 3px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.composer { flex: none; display: flex; gap: 8px; align-items: flex-end; background: var(--bg); padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .composer textarea { flex: 1; min-height: 44px; max-height: 140px; resize: none; padding: 10px 14px; border: 1.5px solid var(--line); border-radius: 22px; background: var(--card); line-height: 1.3; }
 .composer .send { width: 46px; height: 46px; min-height: 46px; padding: 0; border-radius: 50%; font-size: 1.1rem; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #e0245e; margin-left: 6px; vertical-align: middle; }
@@ -151,3 +150,14 @@ nav.tabs a.active .dot { background: #fff; }
 .msg-preview { margin: 8px 0 0; padding: 10px 12px; background: var(--bg); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); max-height: 7.5em; overflow: hidden; }
 .fab-round { width: 58px; height: 58px; padding: 0; font-size: 1.9rem; line-height: 1; border-radius: 50%; right: 18px; bottom: 18px; }
 .sheet-hint { margin-left: auto; font-weight: 500; opacity: .7; }
+
+/* Chat a tutto schermo: la pagina non scorre, scorre solo la lista; il campo resta sopra la tastiera */
+body.in-chat { overflow: hidden; overscroll-behavior: none; }
+.chat-shell { position: fixed; left: 0; right: 0; top: var(--app-top, 0px); height: var(--app-h, 100dvh); display: flex; flex-direction: column; background: var(--bg); }
+.chat-shell header.top { position: static; flex: none; }
+.chat-shell main.chat-main { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; padding: 8px 14px 0; }
+.chat-shell .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat-shell .chat .page-head { margin-bottom: 4px; }
+.chat-shell .msgs { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+body.kb-open .chat-shell nav.tabs, body.kb-open .chat-shell .chat .page-head, body.kb-open .chat-shell .chat-hint { display: none; }
+body.kb-open .chat-shell .composer { padding-bottom: 10px; }

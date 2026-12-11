@@ -203,6 +203,21 @@ function notifSection() {
   return box;
 }
 
+// ---------- Altezza visibile (con la tastiera aperta) ----------
+function syncViewport() {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  root.style.setProperty('--app-h', (vv ? vv.height : window.innerHeight) + 'px');
+  root.style.setProperty('--app-top', (vv ? vv.offsetTop : 0) + 'px');
+  document.body.classList.toggle('kb-open', !!vv && window.innerHeight - vv.height > 150);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewport);
+  window.visualViewport.addEventListener('scroll', syncViewport);
+}
+window.addEventListener('resize', syncViewport);
+syncViewport();
+
 // ---------- Avvio ----------
 async function boot() {
   try {
@@ -224,6 +239,7 @@ async function boot() {
 
 // ---------- Render ----------
 function render() {
+  document.body.classList.toggle('in-chat', !!state.user && state.route === 'chat');
   app.replaceChildren();
   if (!state.user) return app.append(loginView());
   app.append(shell());
@@ -278,7 +294,7 @@ function shell() {
   else if (route === 'admin' && state.user.is_admin) main = adminView();
   else if (TYPES[route]) main = listView(route);
   else main = homeView();
-  const wrap = h('div', {}, header, h('main', { class: route === 'chat' ? 'chat-main' : false }, main));
+  const wrap = h('div', { class: route === 'chat' ? 'chat-shell' : false }, header, h('main', { class: route === 'chat' ? 'chat-main' : false }, main));
   if (TYPES[route]) wrap.append(h('button', { class: 'btn fab', onclick: () => itemModal(route) }, `＋ ${TYPES[route].one}`));
   else if (route !== 'chat' && !(route === 'admin' && state.user.is_admin)) {
     wrap.append(h('button', { class: 'btn fab fab-round', 'aria-label': 'Aggiungi', title: 'Aggiungi', onclick: createMenu }, '＋'));
@@ -317,11 +333,11 @@ function linkify(text) {
 function chatView() {
   const C = state.chat;
   const list = h('div', { class: 'msgs', role: 'log', 'aria-live': 'polite' });
-  const more = h('button', { class: 'chip hidden', type: 'button' }, '⬆ Messaggi precedenti');
+  const more = h('button', { class: 'chip more hidden', type: 'button' }, '⬆ Messaggi precedenti');
   let hasMore = false, busy = false;
 
-  const nearBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 140;
-  const toBottom = () => window.scrollTo(0, document.documentElement.scrollHeight);
+  const nearBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < 140;
+  const toBottom = () => { list.scrollTop = list.scrollHeight; };
 
   function draw(stick) {
     const nodes = [];
@@ -334,7 +350,7 @@ function chatView() {
       prevUser = m.user_id;
     }
     if (!nodes.length) nodes.push(h('div', { class: 'empty' }, 'Ancora nessun messaggio. Scrivi il primo! 👋'));
-    list.replaceChildren(...nodes);
+    list.replaceChildren(more, ...nodes);
     more.classList.toggle('hidden', !hasMore);
     if (C.msgs.length) markChatSeen(C.msgs[C.msgs.length - 1].id);
     if (stick) toBottom();
@@ -369,9 +385,9 @@ function chatView() {
       if (opts.older) {
         const { messages, limit } = await api('GET', `/api/chat?before=${C.msgs[0].id}&limit=60`);
         C.msgs = [...messages, ...C.msgs]; hasMore = messages.length >= limit;
-        const h0 = document.documentElement.scrollHeight;
+        const h0 = list.scrollHeight, t0 = list.scrollTop;
         draw(false);
-        window.scrollTo(0, window.scrollY + document.documentElement.scrollHeight - h0);
+        list.scrollTop = t0 + list.scrollHeight - h0;
       } else if (opts.full || !last) {
         const keep = Math.max(60, C.msgs.length);
         const stick = !last || nearBottom();
@@ -390,16 +406,17 @@ function chatView() {
   // composer
   const input = h('textarea', {
     rows: '1', maxlength: '2000', placeholder: 'Scrivi un messaggio…', 'aria-label': 'Messaggio', value: C.draft,
+    enterkeyhint: 'send', autocapitalize: 'sentences',
   });
   const fit = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; };
   input.addEventListener('input', () => { C.draft = input.value; fit(); });
-  const send = h('button', { class: 'btn send', type: 'submit', 'aria-label': 'Invia' }, '➤');
+  const send = h('button', { class: 'btn send', type: 'submit', 'aria-label': 'Invia', onmousedown: (e) => e.preventDefault() }, '➤');
   const form = h('form', {
     class: 'composer',
     onsubmit: async (e) => {
       e.preventDefault();
       const body = input.value.trim();
-      if (!body) return;
+      if (!body || send.disabled) return;
       send.disabled = true;
       try {
         await api('POST', '/api/chat', { body });
@@ -408,8 +425,16 @@ function chatView() {
       } catch (ex) { toast(ex.message); } finally { send.disabled = false; input.focus(); }
     },
   }, input, send);
+  // Invio = invia; Maiusc+Invio = a capo. Su Android la tastiera spesso non manda "keydown" affidabili,
+  // quindi intercetto anche l'inserimento dell'a-capo.
+  let shiftHeld = false;
+  input.addEventListener('keyup', (e) => { if (e.key === 'Shift') shiftHeld = false; });
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !coarse) { e.preventDefault(); form.requestSubmit(); }
+    if (e.key === 'Shift') shiftHeld = true;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+  });
+  input.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'insertLineBreak' && !shiftHeld) { e.preventDefault(); form.requestSubmit(); }
   });
 
   // aggiornamento: nuovi messaggi ogni 3 s, riallineamento completo ogni 15 s
@@ -424,7 +449,7 @@ function chatView() {
   const wrap = h('div', { class: 'chat' },
     h('div', { class: 'page-head' }, h('h1', {}, '💬 Chat')),
     h('p', { class: 'muted chat-hint' }, 'Tieni premuto un messaggio per trasformarlo in evento. Restano gli ultimi 1000.'),
-    h('div', { class: 'more-wrap' }, more), list, form);
+    list, form);
   if (C.msgs.length) draw(true);
   load({ full: true }).then(() => { if (!coarse && !C.draft) input.focus({ preventScroll: true }); });
   setTimeout(fit, 0);
