@@ -480,6 +480,48 @@ function runReminders() {
     for (const uid of targets) for (const k of kinds) mark.run(it.id, uid, k);
   }
 }
+// ----- Raccolte fondi: promemoria a chi non ha ancora versato la quota -----
+const euro = (n) => Number(n).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+function unpaidPayers(it) {
+  const paid = new Set(db.prepare('SELECT user_id FROM fund_paid WHERE item_id = ?').all(it.id).map((r) => r.user_id));
+  return fundPayers(it).filter((uid) => !paid.has(uid));
+}
+// quanti tra questi utenti hanno davvero le notifiche attive (per dirlo a chi sollecita)
+function reachable(ids, pref) {
+  if (!ids.length) return 0;
+  return db.prepare(
+    `SELECT COUNT(DISTINCT s.user_id) n FROM push_subs s LEFT JOIN push_prefs p ON p.user_id = s.user_id
+     WHERE s.user_id IN (${ids.map(() => '?').join(',')}) AND COALESCE(p.${pref}, ${PREF_DEFAULTS[pref]}) = 1`).get(...ids).n;
+}
+// Con scadenza: 2 giorni prima, il giorno prima, il giorno stesso e il giorno dopo. Senza scadenza: dopo 3 giorni e poi ogni settimana (max 8).
+// Solo di giorno (9-21) e solo finché la raccolta è aperta.
+function runFundReminders() {
+  const now = new Date();
+  if (now.getHours() < 9 || now.getHours() >= 21) return;
+  const today = new Date(localISO(now) + 'T00:00:00');
+  const funds = db.prepare("SELECT * FROM items WHERE type = 'colletta' AND done = 0").all();
+  for (const it of funds) {
+    let kind = null, title;
+    if (it.date) {
+      const days = Math.round((new Date(it.date + 'T00:00:00') - today) / 864e5);
+      kind = { 2: 'f-d2', 1: 'f-d1', 0: 'f-d0', [-1]: 'f-late' }[days] || null;
+      title = { 2: 'Scade tra 2 giorni', 1: 'Scade domani', 0: 'Scade oggi', [-1]: 'Scaduta ieri' }[days];
+    } else {
+      const n = Math.floor(((now - new Date(it.created_at.replace(' ', 'T') + 'Z')) / 864e5 - 3) / 7);
+      if (n >= 0 && n < 8) { kind = 'f-w' + n; title = 'Ricordati di versare la quota'; }
+    }
+    if (!kind) continue;
+    const sent = new Set(db.prepare('SELECT user_id FROM reminders_sent WHERE item_id = ? AND kind = ?').all(it.id, kind).map((r) => r.user_id));
+    const targets = unpaidPayers(it).filter((uid) => !sent.has(uid));
+    if (!targets.length) continue;
+    const q = euro(JSON.parse(it.extra).quota);
+    notify(targets, 'reminders', {
+      title: `💰 ${title}`, body: `${clip(it.title, 70)} · ${q} a testa`, url: '/#/colletta', tag: `fund-${it.id}`,
+    });
+    const mark = db.prepare('INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,?)');
+    for (const uid of targets) mark.run(it.id, uid, kind);
+  }
+}
 // Riepilogo: la domenica dalle 18, gli appuntamenti dei prossimi 7 giorni.
 function runDigest() {
   const now = new Date();
@@ -498,7 +540,7 @@ function runDigest() {
     { title: '🗓 Questa settimana', body: lines.join('\n'), url: '/#/home', tag: 'digest' });
 }
 function runScheduled() {
-  try { runReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
+  try { runReminders(); runFundReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
 }
 
 // ---------- Router API ----------
@@ -629,6 +671,26 @@ async function handleApi(req, res, url) {
     if (b.paid) db.prepare('INSERT OR IGNORE INTO fund_paid (item_id, user_id) VALUES (?,?)').run(it.id, target);
     else db.prepare('DELETE FROM fund_paid WHERE item_id = ? AND user_id = ?').run(it.id, target);
     return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/nudge$/)) && method === 'POST') {
+    // chi organizza sollecita a mano chi non ha ancora versato (al massimo una volta ogni 6 ore)
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type !== 'colletta') throw new HttpError(400, 'Non è una raccolta fondi');
+    assertCanEdit(user, it.user_id);
+    if (it.done) throw new HttpError(400, 'La raccolta è chiusa');
+    const to = unpaidPayers(it);
+    if (!to.length) throw new HttpError(400, 'Hanno già pagato tutti 🎉');
+    const key = 'nudge_' + it.id, last = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+    if (last && Date.now() - Number(last.value) < 6 * 36e5) {
+      throw new HttpError(429, `Hai già mandato un promemoria da poco: riprova tra ${Math.ceil((6 * 36e5 - (Date.now() - Number(last.value))) / 36e5)} ore`);
+    }
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(Date.now()));
+    const q = euro(JSON.parse(it.extra).quota);
+    notify(to, 'reminders', {
+      title: `💰 ${user.display_name} ti ricorda la quota`,
+      body: `${clip(it.title, 70)} · ${q} a testa${it.date ? ' · entro ' + prettyDate(it.date) : ''}`, url: '/#/colletta', tag: `fund-${it.id}`,
+    });
+    return send(res, 200, { to: to.length, reached: reachable(to, 'reminders') });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/reaction$/)) && method === 'PUT') {
     const it = getItemOr404(Number(m[1]), user);
@@ -815,7 +877,7 @@ function serveStatic(req, res, url) {
   const ext = path.extname(file);
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=86400',  // codice sempre aggiornato
+    'Cache-Control': ['.html', '.js', '.css', '.webmanifest'].includes(ext) ? 'no-cache' : 'public, max-age=86400',  // codice sempre aggiornato
   });
   fs.createReadStream(file).pipe(res);
 }

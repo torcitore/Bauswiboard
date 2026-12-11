@@ -6,6 +6,7 @@ Bacheca condivisa per amici/famiglia: eventi, raccolte fondi, ristoranti da prov
 - **Raccolte fondi**: si indica la quota a testa (anche collegandola a un evento) e si possono **escludere** delle persone:
   chi è escluso non la vede affatto (utile per i regali a sorpresa) e non deve versare. Chi organizza non versa.
   Ognuno segna "Ho pagato"; anche chi organizza può segnarlo per gli altri e chiudere la raccolta.
+- **Promemoria quote**: chi non ha pagato riceve un avviso (2 giorni prima, il giorno prima, il giorno stesso e il giorno dopo la scadenza; senza scadenza dopo 3 giorni e poi ogni settimana, di giorno). Chi organizza può anche sollecitare a mano.
 - **Film & serie**: lista di consigli da guardare, da segnare come "Visto". Il cinema è un tipo di evento.
 
 Accesso con nome utente + password; gli utenti li crea l'amministratore dall'app.

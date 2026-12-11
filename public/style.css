@@ -24,6 +24,7 @@
   }
 }
 * { box-sizing: border-box; }
+html { background: var(--bg); }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -257,3 +258,4 @@ input[type=number]:focus { outline: 2px solid var(--accent); outline-offset: 1px
 .theme-pick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .card { border-top: 3px solid var(--gold); }
 .row-item { border-left: 3px solid var(--gold); }
+.fund .nudge { margin-top: 12px; width: 100%; }

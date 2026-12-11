@@ -169,7 +169,7 @@ async function disablePush() {
 }
 const PREF_LABELS = [
   ['new_item', 'Nuovi eventi e contenuti aggiunti dagli altri'],
-  ['reminders', 'Promemoria prima di eventi e cene (se ci sei o forse)'],
+  ['reminders', 'Promemoria: eventi a cui vai e quote da pagare'],
   ['comments', 'Commenti a ciò che ho aggiunto o commentato'],
   ['digest', 'Riepilogo della settimana (domenica sera)'],
   ['chat', 'Messaggi della chat (un solo avviso alla volta)'],
@@ -223,6 +223,15 @@ function notifSection() {
   return box;
 }
 
+// Il colore della barra del telefono segue sempre l'header (chiaro/scuro, anche se scelto a mano)
+function syncThemeColor() {
+  const c = getComputedStyle(document.documentElement).getPropertyValue('--top-bg').trim();
+  const m = document.querySelector('meta[name=theme-color]');
+  if (m && c) m.setAttribute('content', c);
+}
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncThemeColor);
+syncThemeColor();
+
 // ---------- Aspetto: automatico (come il telefono), chiaro o scuro ----------
 function themeSection() {
   const cur = (() => { try { return localStorage.getItem('bauswi_theme') || 'auto'; } catch { return 'auto'; } })();
@@ -235,7 +244,7 @@ function themeSection() {
       onclick: () => {
         try { v === 'auto' ? localStorage.removeItem('bauswi_theme') : localStorage.setItem('bauswi_theme', v); } catch {}
         if (v === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v;
-        paint(v);
+        paint(v); syncThemeColor();
       },
     }, l));
   }
@@ -274,8 +283,15 @@ if (window.visualViewport) {
 window.addEventListener('resize', syncViewport);
 
 // ---------- Novità: finestra mostrata una volta sola dopo un aggiornamento ----------
-// Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (con un id più recente, es. la data).
+// Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (id crescente: la data, poi '.2', '.3'… max 9 al giorno).
+// Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
+  {
+    id: '2026-12-11.3',
+    items: [
+      ['🔔', 'Promemoria per le quote', 'Chi non ha ancora pagato una raccolta fondi riceve un avviso (vicino alla scadenza, o ogni settimana se non c’è). Chi organizza può anche sollecitare a mano con un tocco.'],
+    ],
+  },
   {
     id: '2026-12-11.2',
     items: [
@@ -296,7 +312,7 @@ function maybeShowNews() {
   const key = 'bauswi_news_' + state.user.id;
   let seen;
   try { seen = localStorage.getItem(key) || ''; localStorage.setItem(key, NEWS[0].id); } catch { return; } // senza localStorage non la mostro, per non ripeterla sempre
-  const fresh = NEWS.filter((n) => n.id > seen).slice(0, 3);
+  const fresh = NEWS.filter((n) => n.id > seen); // tutte le novità uscite dall'ultima volta che ha aperto l'app, mai solo l'ultima
   if (!fresh.length) return;
   const close = modal([
     h('h2', {}, '✨ Novità'),
@@ -727,6 +743,20 @@ function fundBox(it) {
       canManage && p.user_id !== me.id
         ? h('button', { class: 'chip small', type: 'button', onclick: () => setPaid(p.user_id, !p.paid) }, p.paid ? 'Annulla' : 'Segna pagato')
         : null))));
+  }
+  const unpaid = payers.filter((p) => !p.paid).length;
+  if (canManage && unpaid && !it.done) {
+    box.append(h('button', {
+      class: 'btn small soft nudge', type: 'button',
+      onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const r = await api('POST', `/api/items/${it.id}/nudge`, {});
+          toast(r.reached >= r.to ? `Promemoria inviato a ${r.to} ${r.to === 1 ? 'persona' : 'persone'} ✓` : `Inviato a ${r.reached} su ${r.to}: gli altri non hanno le notifiche attive`);
+        } catch (ex) { toast(ex.message); }
+        e.currentTarget.disabled = false;
+      },
+    }, `🔔 Sollecita chi non ha pagato (${unpaid})`));
   }
   if (it.fund.excluded?.length) box.append(h('p', { class: 'muted fund-note' }, '🙈 Non la vedono: ' + it.fund.excluded.map((e) => e.name).join(', ')));
   return box;
