@@ -23,7 +23,7 @@ la password generata viene mostrata una sola volta.
 ## Notifiche push
 Ognuno le attiva dal proprio account (🔔 Notifiche → "Attiva su questo dispositivo"): nuovi contenuti, promemoria
 (24 h e 2 h prima di eventi e cene, per chi ha detto "ci sono"/"forse"), commenti, riepilogo della domenica sera e,
-a scelta, i messaggi della chat. Su iPhone vanno attivate dopo "Aggiungi alla schermata Home".
+i messaggi della chat (tutte disattivabili una per una). Su iPhone vanno attivate dopo "Aggiungi alla schermata Home".
 Sono Web Push con chiavi VAPID generate al primo avvio in `data/vapid.json` (non perderle, o i dispositivi vanno ri-iscritti).
 Per provare senza inviare: `PUSH_DRY_RUN=1`.
 

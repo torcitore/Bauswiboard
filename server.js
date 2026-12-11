@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS push_prefs (
   reminders INTEGER NOT NULL DEFAULT 1,
   comments INTEGER NOT NULL DEFAULT 1,
   digest INTEGER NOT NULL DEFAULT 1,
-  chat INTEGER NOT NULL DEFAULT 0
+  chat INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS reminders_sent (
   item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -284,7 +284,7 @@ function bootstrapAdmin() {
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'apple.com', 'windows.com']; // push service dei browser
 const PUSH_SUBJECT = process.env.PUSH_SUBJECT || 'https://nicchibau.ddns.net:9443';
 const PUSH_DRY_RUN = process.env.PUSH_DRY_RUN === '1'; // solo per prove: stampa invece di inviare
-const PREF_DEFAULTS = { new_item: 1, reminders: 1, comments: 1, digest: 1, chat: 0 };
+const PREF_DEFAULTS = { new_item: 1, reminders: 1, comments: 1, digest: 1, chat: 1 };
 const PREFS = Object.keys(PREF_DEFAULTS);
 function getPrefs(userId) {
   const row = db.prepare(`SELECT ${PREFS.join(', ')} FROM push_prefs WHERE user_id = ?`).get(userId) || PREF_DEFAULTS;
