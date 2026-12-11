@@ -223,6 +223,27 @@ function notifSection() {
   return box;
 }
 
+// ---------- Aspetto: automatico (come il telefono), chiaro o scuro ----------
+function themeSection() {
+  const cur = (() => { try { return localStorage.getItem('bauswi_theme') || 'auto'; } catch { return 'auto'; } })();
+  const box = h('div', { class: 'notif' }, h('h3', {}, '🎨 Aspetto'));
+  const row = h('div', { class: 'theme-pick' });
+  const paint = (v) => { for (const b of row.children) b.classList.toggle('on', b.dataset.v === v); };
+  for (const [v, l] of [['auto', 'Come il telefono'], ['light', '☀️ Chiaro'], ['dark', '🌙 Scuro']]) {
+    row.append(h('button', {
+      class: 'chip', type: 'button', 'data-v': v,
+      onclick: () => {
+        try { v === 'auto' ? localStorage.removeItem('bauswi_theme') : localStorage.setItem('bauswi_theme', v); } catch {}
+        if (v === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v;
+        paint(v);
+      },
+    }, l));
+  }
+  paint(cur);
+  box.append(row);
+  return box;
+}
+
 // ---------- Altezza visibile (con la tastiera aperta) ----------
 // Android/Chrome: nella chat la tastiera "copre" la pagina (VirtualKeyboard API) e ne leggo l'altezza esatta:
 // così non c'è doppio ridimensionamento (che lasciava uno spazio vuoto sopra la tastiera nelle app installate).
@@ -255,6 +276,12 @@ window.addEventListener('resize', syncViewport);
 // ---------- Novità: finestra mostrata una volta sola dopo un aggiornamento ----------
 // Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (con un id più recente, es. la data).
 const NEWS = [
+  {
+    id: '2026-12-11.2',
+    items: [
+      ['🎨', 'Nuovo look', 'Palette havana e blu navy, con il tema scuro (si adatta al telefono, oppure scegli tu da “Il mio account” → Aspetto). E il logo ora brilla ✨'],
+    ],
+  },
   {
     id: '2026-12-11',
     items: [
@@ -335,10 +362,8 @@ function loginView() {
   h('label', { for: 'p' }, 'Password'), pass,
   err, btn);
   return h('div', { class: 'login-wrap' },
-    h('div', { class: 'login-card' },
-      h('div', { class: 'logo' }, 'Bauswi'),
-      h('p', { class: 'sub' }, 'La bacheca di tutti noi'),
-      form));
+    h('div', { class: 'login-brand' }, h('div', { class: 'logo' }, 'Bauswi'), h('p', {}, 'La bacheca di tutti noi')),
+    h('div', { class: 'login-card' }, form));
 }
 
 function shell() {
@@ -953,6 +978,7 @@ function accountModal() {
   close = modal([
     h('h2', {}, state.user.display_name), h('p', { class: 'muted' }, `@${state.user.username}${state.user.is_admin ? ' · amministratore' : ''}`),
     form,
+    themeSection(),
     notifSection(),
     h('div', { class: 'modal-actions' },
       h('button', { class: 'btn ghost', onclick: async () => { try { const s = await currentSub(); if (s) await api('POST', '/api/push/unsubscribe', { endpoint: s.endpoint }); } catch {} try { await api('POST', '/api/logout'); } catch {} state.user = null; state.items = []; close(); render(); } }, 'Esci'),
