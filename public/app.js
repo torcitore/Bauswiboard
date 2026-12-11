@@ -113,6 +113,11 @@ function fmtDate(date, time) {
   const s = new Date(y, m - 1, d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'long', year: y === new Date().getFullYear() ? undefined : 'numeric' });
   return time ? `${s} · ${time}` : s;
 }
+// 28/12 (con l'anno, 28/12/27, se non è quello in corso)
+function shortDate(date) {
+  const [y, m, d] = date.split('-');
+  return `${d}/${m}` + (Number(y) === new Date().getFullYear() ? '' : '/' + y.slice(2));
+}
 const initial = (u) => (u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
 function safeUrl(u) { return /^https?:\/\//i.test(u) ? u : null; }
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } }
@@ -640,6 +645,7 @@ function compactRow(it, list) {
   },
   h('span', { class: 'row-ic', 'aria-hidden': 'true' }, iconOf(it)),
   h('span', { class: 'row-title' }, it.title),
+  it.date ? h('span', { class: 'row-date' }, (it.type === 'colletta' ? '⏳' : '') + shortDate(it.date)) : null,
   h('span', { class: 'row-type' }, labelOf(it)),
   h('span', { class: 'row-chev', 'aria-hidden': 'true' }, '▾'));
   function fill() {
