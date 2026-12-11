@@ -161,3 +161,17 @@ body.in-chat { overflow: hidden; overscroll-behavior: none; }
 .chat-shell .msgs { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 body.kb-open .chat-shell nav.tabs, body.kb-open .chat-shell .chat .page-head, body.kb-open .chat-shell .chat-hint { display: none; }
 html.vk .chat-shell { top: 0; height: auto; bottom: var(--kb, 0px); }
+
+/* Home compatta */
+.list.compact { gap: 8px; }
+.row-item { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.row-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px 14px; min-height: 52px; background: transparent; border: 0; text-align: left; cursor: pointer; }
+.row-ic { font-size: 1.3rem; }
+.row-title { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-type { font-size: .75rem; font-weight: 700; color: var(--accent); background: var(--accent-soft); padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.row-chev { color: var(--muted); transition: transform .15s; }
+.row-item.open .row-chev { transform: rotate(180deg); }
+.row-item.open .row-btn { padding-bottom: 4px; }
+.row-body .card { border: 0; box-shadow: none; background: transparent; padding: 0 14px 14px; }
+.cinema-box { margin-top: 6px; padding: 4px 12px 12px; border: 1.5px dashed var(--accent); border-radius: 12px; background: var(--accent-soft); }
+.cinema-note { margin: 10px 0 0; font-size: .88rem; }

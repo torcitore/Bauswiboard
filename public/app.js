@@ -24,7 +24,7 @@ const TYPES = {
   },
   film_serie: {
     label: 'Film & serie', one: 'Film / serie', icon: '🎬', hint: 'Consigli',
-    like: 'Lo voglio vedere', doneLabel: 'Visto', fields: ['tipo', 'piattaforma', 'url', 'notes'],
+    like: 'Lo voglio vedere', doneLabel: 'Visto', fields: ['tipo', 'piattaforma', 'date', 'time', 'place', 'url', 'notes'],
   },
   altro: {
     label: 'Altro', one: 'Idea', icon: '💡', hint: 'Tutto il resto',
@@ -42,7 +42,7 @@ const FIELD = {
   ingredienti: { label: 'Ingredienti', input: 'textarea', extra: true, ph: 'Uno per riga' },
   procedimento: { label: 'Procedimento', input: 'textarea', extra: true },
   tipo: { label: 'Cos’è?', input: 'select', extra: true, options: ['Film', 'Serie TV', 'Documentario', 'Altro'] },
-  piattaforma: { label: 'Dove si guarda', input: 'text', extra: true, ph: 'es. Netflix, cinema, Prime' },
+  piattaforma: { label: 'Dove si guarda', input: 'text', extra: true, ph: 'es. Cinema, Netflix, Prime', list: ['Cinema', 'Netflix', 'Prime Video', 'Disney+', 'Sky', 'NOW', 'Apple TV+', 'RaiPlay', 'YouTube'] },
 };
 const RSVP = [
   ['going', '✅ Ci sono'],
@@ -50,7 +50,7 @@ const RSVP = [
   ['no', '❌ Non posso'],
 ];
 
-const state = { user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
+const state = { expanded: new Set(), user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
 const app = document.getElementById('app');
 
 // ---------- Utilità ----------
@@ -523,11 +523,41 @@ function createMenu() {
 }
 
 // ---------- Home ----------
+// eventi, pranzi/cene e film al cinema con una data
+const isEventLike = (i) => TYPES[i.type].dated || (i.type === 'film_serie' && !!i.date);
 function upcoming() {
   const t = today();
   return state.items
-    .filter((i) => TYPES[i.type].dated && i.date >= t)
+    .filter((i) => isEventLike(i) && i.date >= t)
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+}
+// Riga compatta (solo titolo e tipo): al tocco si apre la scheda completa
+function compactRow(it, list) {
+  const T = TYPES[it.type];
+  const key = list + it.id; // la stessa scheda può stare in due elenchi: si aprono separatamente
+  let open = state.expanded.has(key);
+  const wrap = h('div', { class: 'row-item' });
+  const body = h('div', { class: 'row-body' });
+  const btn = h('button', {
+    class: 'row-btn', type: 'button',
+    onclick: () => {
+      open = !open;
+      open ? state.expanded.add(key) : state.expanded.delete(key);
+      fill();
+    },
+  },
+  h('span', { class: 'row-ic', 'aria-hidden': 'true' }, T.icon),
+  h('span', { class: 'row-title' }, it.title),
+  h('span', { class: 'row-type' }, T.one),
+  h('span', { class: 'row-chev', 'aria-hidden': 'true' }, '▾'));
+  function fill() {
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    wrap.classList.toggle('open', open);
+    body.replaceChildren(...(open ? [card(it, { hideTitle: true })] : []));
+  }
+  fill();
+  wrap.append(btn, body);
+  return wrap;
 }
 function homeView() {
   const frag = h('div', {});
@@ -535,11 +565,12 @@ function homeView() {
   frag.append(h('h1', {}, `Ciao ${first}! 👋`));
   const up = upcoming().slice(0, 6);
   frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
-  frag.append(up.length ? h('div', { class: 'list' }, up.map(card)) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
+  frag.append(up.length ? h('div', { class: 'list compact' }, up.map((i) => compactRow(i, 'u'))) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
 
-  const recent = state.items.slice(0, 8);
+  const shown = new Set(up.map((i) => i.id));
+  const recent = state.items.filter((i) => !shown.has(i.id)).slice(0, 8); // senza ripetere quelli già sopra
   frag.append(h('h2', { class: 'section' }, '🆕 Ultime novità'));
-  frag.append(recent.length ? h('div', { class: 'list' }, recent.map(card)) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
+  frag.append(recent.length ? h('div', { class: 'list compact' }, recent.map((i) => compactRow(i, 'r'))) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
   return frag;
 }
 
@@ -581,11 +612,12 @@ function listView(type) {
 }
 
 // ---------- Scheda ----------
-function card(it) {
+function card(it, opts = {}) {
   const T = TYPES[it.type];
+  const rsvp = T.rsvp || (it.type === 'film_serie' && !!it.date);
   const me = state.user;
   const canEdit = me.is_admin || me.id === it.user_id;
-  const past = T.dated && it.date && it.date < today();
+  const past = isEventLike(it) && it.date && it.date < today();
   const meta = [];
   if (it.date) meta.push(h('span', {}, '🗓 ' + fmtDate(it.date, it.time)));
   if (it.place) meta.push(h('span', {}, '📍 ' + it.place));
@@ -594,13 +626,14 @@ function card(it) {
   if (it.extra.tipo) meta.push(h('span', {}, '🎞 ' + it.extra.tipo));
   if (it.extra.piattaforma) meta.push(h('span', {}, '📺 ' + it.extra.piattaforma));
   const link = safeUrl(it.url);
+  const badges = [it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null];
 
   const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
     h('div', { class: 'card-head' },
-      h('div', { class: 'card-ic', 'aria-hidden': 'true' }, T.icon),
+      opts.hideTitle ? null : h('div', { class: 'card-ic', 'aria-hidden': 'true' }, T.icon),
       h('div', { class: 'card-title' },
-        h('h3', {}, it.title, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null),
-        meta.length ? h('div', { class: 'meta' }, meta) : null),
+        opts.hideTitle ? null : h('h3', {}, it.title, ...badges),
+        meta.length || (opts.hideTitle && badges.some(Boolean)) ? h('div', { class: 'meta' }, opts.hideTitle ? badges : null, meta) : null),
       canEdit ? h('button', { class: 'menu-btn', 'aria-label': 'Modifica', title: 'Modifica', onclick: () => itemModal(it.type, it) }, '✏️') : null),
     it.notes ? h('p', { class: 'notes' }, it.notes) : null,
     it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
@@ -613,7 +646,7 @@ function card(it) {
     const mine = it.reactions.find((r) => r.user_id === me.id);
     try { await api('PUT', `/api/items/${it.id}/reaction`, { value: mine && mine.value === value ? null : value }); await refresh(); } catch (e) { toast(e.message); }
   };
-  if (T.rsvp) {
+  if (rsvp) {
     for (const [v, label] of RSVP) {
       const n = it.reactions.filter((r) => r.value === v).length;
       const on = it.reactions.some((r) => r.user_id === me.id && r.value === v);
@@ -638,7 +671,7 @@ function card(it) {
   el.append(actions);
 
   const names = (v) => it.reactions.filter((r) => r.value === v).map((r) => r.name);
-  if (T.rsvp) {
+  if (rsvp) {
     const lines = [['going', 'Ci sono'], ['maybe', 'Forse'], ['no', 'Non possono']].map(([v, l]) => names(v).length ? `${l}: ${names(v).join(', ')}` : null).filter(Boolean);
     if (lines.length) el.append(h('div', { class: 'people' }, lines.join(' — ')));
   } else if (names('like').length) {
@@ -701,15 +734,31 @@ function itemModal(type, existing, prefill) {
     if (F.input === 'textarea') el = h('textarea', { id: 'f-' + key, placeholder: F.ph || false, value: val || '', maxlength: 5000 });
     else if (F.input === 'select') {
       el = h('select', { id: 'f-' + key }, h('option', { value: '' }, '—'), F.options.map((o) => h('option', { value: o, selected: o === val }, o)));
-    } else el = h('input', { id: 'f-' + key, type: F.input, placeholder: F.ph || false, value: val || '', maxlength: key === 'title' ? 120 : 500, required: key === 'title' });
+    } else el = h('input', { id: 'f-' + key, type: F.input, placeholder: F.ph || false, value: val || '', maxlength: key === 'title' ? 120 : 500, required: key === 'title', list: F.list ? 'dl-' + key : false, autocomplete: F.list ? 'off' : false });
     inputs[key] = el;
-    rows.push([key, h('div', {}, h('label', { for: 'f-' + key }, F.label), el)]);
+    rows.push([key, h('div', {}, h('label', { for: 'f-' + key }, F.label), el, F.list ? h('datalist', { id: 'dl-' + key }, F.list.map((o) => h('option', { value: o }))) : null)]);
   }
   // date + ora affiancate
   const body = [];
+  const take = (k) => rows.find(([key]) => key === k)?.[1];
+  let cinema = null; // film/serie: se è "cinema" si può dare una data e diventa un appuntamento
   for (let i = 0; i < rows.length; i++) {
     const [k, node] = rows[i];
+    if (type === 'film_serie' && (k === 'date' || k === 'time' || k === 'place')) {
+      if (k === 'date') {
+        cinema = h('div', { class: 'cinema-box' },
+          h('p', { class: 'muted cinema-note' }, '🎟 Andate al cinema? Segna quando: diventa un appuntamento e gli altri potranno dire se ci sono.'),
+          h('div', { class: 'row' }, take('date'), take('time')), take('place'));
+        body.push(cinema);
+      }
+      continue;
+    }
     if (k === 'date' && rows[i + 1]?.[0] === 'time') { body.push(h('div', { class: 'row' }, node, rows[i + 1][1])); i++; } else body.push(node);
+  }
+  if (cinema) {
+    const sync = () => cinema.classList.toggle('hidden', !/cinema/i.test(inputs.piattaforma.value) && !inputs.date.value);
+    inputs.piattaforma.addEventListener('input', sync);
+    sync();
   }
   let doneBox = null;
   if (T.doneLabel) {
@@ -726,6 +775,7 @@ function itemModal(type, existing, prefill) {
       for (const [k, el] of Object.entries(inputs)) {
         if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
       }
+      if (cinema && cinema.classList.contains('hidden')) { payload.date = ''; payload.time = ''; payload.place = ''; }
       save.disabled = true; err.classList.add('hidden');
       try {
         if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);

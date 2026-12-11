@@ -102,7 +102,7 @@ const TYPES = {
   ristorante: { extra: ['cucina'], reactions: ['like'], push: '🍕 Nuovo ristorante' },
   posto: { extra: [], reactions: ['like'], push: '📍 Nuovo posto' },
   ricetta: { extra: ['ingredienti', 'procedimento'], reactions: ['like'], push: '🥘 Nuova ricetta' },
-  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like'], push: '🎬 Nuovo film / serie' },
+  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like', 'going', 'maybe', 'no'], push: '🎬 Nuovo film / serie' },
   altro: { extra: [], reactions: ['like'], push: '💡 Nuova idea' },
 };
 const MAX = { title: 120, notes: 5000, place: 200, url: 500, extra: 5000, comment: 1000 };
@@ -370,7 +370,7 @@ const clip = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
 function runReminders() {
   const now = Date.now();
   const items = db.prepare(
-    "SELECT * FROM items WHERE date != '' AND type IN ('evento','pranzo_cena') AND date >= ?").all(localISO(new Date(now - 864e5)));
+    "SELECT * FROM items WHERE date != '' AND type IN ('evento','pranzo_cena','film_serie') AND date >= ?").all(localISO(new Date(now - 864e5)));
   for (const it of items) {
     const start = new Date(`${it.date}T${it.time || '00:00'}:00`).getTime();
     if (!(start > now)) continue;
@@ -389,7 +389,9 @@ function runReminders() {
     const payload = kind === 'h2'
       ? { title: `⏰ Tra poco: ${clip(it.title, 60)}`, body: `Alle ${it.time}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` }
       : { title: `📅 ${when}${it.time ? ' alle ' + it.time : ''}`, body: `${clip(it.title, 80)}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` };
-    const targets = [...people].filter(([uid, v]) => v !== 'no' && !sent.includes(uid)).map(([uid]) => uid);
+    const targets = [...people]
+      .filter(([uid, v]) => (v === 'going' || v === 'maybe' || (uid === it.user_id && v !== 'no')) && !sent.includes(uid))
+      .map(([uid]) => uid);
     if (!targets.length) continue;
     notify(targets, 'reminders', payload);
     const mark = db.prepare('INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,?)');
@@ -406,7 +408,7 @@ function runDigest() {
   db.prepare("INSERT INTO meta (key, value) VALUES ('digest_sent', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key);
   const from = localISO(new Date(now.getTime() + 864e5)), to = localISO(new Date(now.getTime() + 7 * 864e5));
   const items = db.prepare(
-    "SELECT * FROM items WHERE type IN ('evento','pranzo_cena') AND date >= ? AND date <= ? ORDER BY date, time").all(from, to);
+    "SELECT * FROM items WHERE type IN ('evento','pranzo_cena','film_serie') AND date >= ? AND date <= ? ORDER BY date, time").all(from, to);
   if (!items.length) return;
   const lines = items.slice(0, 4).map((i) => `${prettyDate(i.date)}${i.time ? ' ' + i.time : ''}: ${clip(i.title, 40)}`);
   if (items.length > 4) lines.push(`…e altri ${items.length - 4}`);
