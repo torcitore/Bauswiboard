@@ -86,6 +86,16 @@ CREATE TABLE IF NOT EXISTS reminders_sent (
   PRIMARY KEY (item_id, user_id, kind)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fund_excluded ( -- raccolte fondi: chi è escluso non le vede
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS fund_paid ( -- chi ha già versato la quota
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -96,15 +106,39 @@ CREATE TABLE IF NOT EXISTS messages (
 `);
 
 // ---------- Tipi di contenuto ----------
+const KINDS = ['Cinema', 'Pranzo', 'Cena', 'Aperitivo', 'Brunch / colazione', 'Festa', 'Gita', 'Sport', 'Altro']; // tipi di evento
 const TYPES = {
-  evento: { extra: [], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' },
-  pranzo_cena: { extra: ['momento'], reactions: ['going', 'maybe', 'no'], push: '🍽️ Nuovo pranzo / cena' },
+  evento: { extra: ['kind'], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' },
+  colletta: { extra: ['quota', 'event_id'], reactions: [], push: '💰 Nuova raccolta fondi' },
   ristorante: { extra: ['cucina'], reactions: ['like'], push: '🍕 Nuovo ristorante' },
   posto: { extra: [], reactions: ['like'], push: '📍 Nuovo posto' },
   ricetta: { extra: ['ingredienti', 'procedimento'], reactions: ['like'], push: '🥘 Nuova ricetta' },
-  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like', 'going', 'maybe', 'no'], push: '🎬 Nuovo film / serie' },
+  film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like'], push: '🎬 Nuovo consiglio film / serie' },
   altro: { extra: [], reactions: ['like'], push: '💡 Nuova idea' },
 };
+// Migrazione: pranzi/cene e film "al cinema" con data diventano eventi con un tipo; i film restano consigli senza data.
+function migrate() {
+  db.exec('BEGIN');
+  try {
+    const upd = db.prepare("UPDATE items SET type = 'evento', extra = ? WHERE id = ?");
+    const momento = { Pranzo: 'Pranzo', Cena: 'Cena', Aperitivo: 'Aperitivo', Colazione: 'Brunch / colazione', Brunch: 'Brunch / colazione' };
+    for (const it of db.prepare("SELECT id, extra FROM items WHERE type = 'pranzo_cena'").all()) {
+      let ex = {}; try { ex = JSON.parse(it.extra); } catch {}
+      upd.run(JSON.stringify({ kind: momento[ex.momento] || 'Altro' }), it.id);
+    }
+    for (const it of db.prepare("SELECT id, extra, notes FROM items WHERE type = 'film_serie' AND date != ''").all()) {
+      let ex = {}; try { ex = JSON.parse(it.extra); } catch {}
+      const kind = /cinema/i.test(ex.piattaforma || '') ? 'Cinema' : 'Altro';
+      upd.run(JSON.stringify({ kind }), it.id);
+      if (ex.piattaforma && kind !== 'Cinema') db.prepare('UPDATE items SET notes = ? WHERE id = ?').run((it.notes ? it.notes + '\n' : '') + '📺 ' + ex.piattaforma, it.id);
+      db.prepare("DELETE FROM reactions WHERE item_id = ? AND value = 'like'").run(it.id);
+    }
+    db.exec(`DELETE FROM reactions WHERE value != 'like' AND item_id IN (SELECT id FROM items WHERE type = 'film_serie');
+             UPDATE items SET date = '', time = '', place = '' WHERE type = 'film_serie'`);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+migrate();
 const MAX = { title: 120, notes: 5000, place: 200, url: 500, extra: 5000, comment: 1000 };
 
 // ---------- Password ----------
@@ -235,16 +269,55 @@ function cleanExtra(type, extra) {
   const out = {};
   const src = extra && typeof extra === 'object' ? extra : {};
   for (const k of TYPES[type].extra) {
-    const v = str(src[k], MAX.extra);
+    const v = str(typeof src[k] === 'number' ? String(src[k]) : src[k], MAX.extra);
     if (v) out[k] = v;
+  }
+  if (type === 'evento' && !KINDS.includes(out.kind)) out.kind = 'Altro';
+  if (type === 'colletta') {
+    const q = Math.round(Number(String(out.quota || '').replace(',', '.')) * 100) / 100;
+    if (!(q > 0 && q <= 100000)) throw new HttpError(400, 'Indica la quota a testa (in euro)');
+    out.quota = String(q);
+    const ev = Number(out.event_id);
+    if (Number.isInteger(ev) && db.prepare("SELECT 1 FROM items WHERE id = ? AND type = 'evento'").get(ev)) out.event_id = String(ev);
+    else delete out.event_id;
   }
   return JSON.stringify(out);
 }
-function listItems() {
-  const items = db.prepare(
+// film e serie sono consigli senza data; le raccolte fondi hanno solo una scadenza
+function typeRules(type, f) {
+  if (type === 'film_serie') { f.date = ''; f.time = ''; f.place = ''; }
+  if (type === 'colletta') { f.time = ''; f.place = ''; }
+  return f;
+}
+// ----- Raccolte fondi: chi è escluso non le vede -----
+function canSee(it, userId) {
+  if (it.type !== 'colletta' || it.user_id === userId) return true;
+  return !db.prepare('SELECT 1 FROM fund_excluded WHERE item_id = ? AND user_id = ?').get(it.id, userId);
+}
+function setExcluded(itemId, ownerId, ids) {
+  const valid = new Set(db.prepare('SELECT id FROM users').all().map((u) => u.id));
+  const list = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => Number.isInteger(x) && valid.has(x) && x !== ownerId))];
+  db.prepare('DELETE FROM fund_excluded WHERE item_id = ?').run(itemId);
+  const ins = db.prepare('INSERT INTO fund_excluded (item_id, user_id) VALUES (?,?)');
+  for (const uid of list) ins.run(itemId, uid);
+  db.prepare('DELETE FROM fund_paid WHERE item_id = ? AND user_id IN (SELECT user_id FROM fund_excluded WHERE item_id = ?)').run(itemId, itemId);
+}
+// chi deve versare: tutti tranne chi organizza e gli esclusi
+function fundPayers(it) {
+  return db.prepare(
+    `SELECT u.id FROM users u WHERE u.id != ? AND u.id NOT IN (SELECT user_id FROM fund_excluded WHERE item_id = ?)`)
+    .all(it.user_id, it.id).map((r) => r.id);
+}
+function listItems(user) {
+  const all = db.prepare(
     `SELECT i.*, u.display_name AS author,
        (SELECT COUNT(*) FROM comments c WHERE c.item_id = i.id) AS comment_count
      FROM items i JOIN users u ON u.id = i.user_id ORDER BY i.created_at DESC, i.id DESC`).all();
+  const users = db.prepare('SELECT id, display_name FROM users ORDER BY display_name COLLATE NOCASE').all();
+  const excl = new Map(), paid = new Map();
+  for (const r of db.prepare('SELECT item_id, user_id FROM fund_excluded').all()) (excl.get(r.item_id) || excl.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
+  for (const r of db.prepare('SELECT item_id, user_id FROM fund_paid').all()) (paid.get(r.item_id) || paid.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
+  const items = all.filter((i) => i.type !== 'colletta' || i.user_id === user.id || !excl.get(i.id)?.has(user.id));
   const reacts = db.prepare(
     `SELECT r.item_id, r.user_id, r.value, u.display_name AS name
      FROM reactions r JOIN users u ON u.id = r.user_id ORDER BY u.display_name`).all();
@@ -253,11 +326,20 @@ function listItems() {
     if (!byItem.has(r.item_id)) byItem.set(r.item_id, []);
     byItem.get(r.item_id).push({ user_id: r.user_id, name: r.name, value: r.value });
   }
-  return items.map((i) => ({ ...i, extra: JSON.parse(i.extra), done: !!i.done, reactions: byItem.get(i.id) || [] }));
+  return items.map((i) => {
+    const o = { ...i, extra: JSON.parse(i.extra), done: !!i.done, reactions: byItem.get(i.id) || [] };
+    if (i.type === 'colletta') {
+      const ex = excl.get(i.id) || new Set(), pd = paid.get(i.id) || new Set();
+      o.fund = { payers: users.filter((u) => u.id !== i.user_id && !ex.has(u.id)).map((u) => ({ user_id: u.id, name: u.display_name, paid: pd.has(u.id) })) };
+      // la lista degli esclusi la vede solo chi può modificare
+      if (user.is_admin || user.id === i.user_id) o.fund.excluded = users.filter((u) => ex.has(u.id)).map((u) => ({ user_id: u.id, name: u.display_name }));
+    }
+    return o;
+  });
 }
-function getItemOr404(id) {
+function getItemOr404(id, user) {
   const it = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
-  if (!it) throw new HttpError(404, 'Elemento non trovato');
+  if (!it || !canSee(it, user.id)) throw new HttpError(404, 'Elemento non trovato');
   return it;
 }
 function assertCanEdit(user, ownerId) {
@@ -370,7 +452,7 @@ const clip = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
 function runReminders() {
   const now = Date.now();
   const items = db.prepare(
-    "SELECT * FROM items WHERE date != '' AND type IN ('evento','pranzo_cena','film_serie') AND date >= ?").all(localISO(new Date(now - 864e5)));
+    "SELECT * FROM items WHERE date != '' AND type = 'evento' AND date >= ?").all(localISO(new Date(now - 864e5)));
   for (const it of items) {
     const start = new Date(`${it.date}T${it.time || '00:00'}:00`).getTime();
     if (!(start > now)) continue;
@@ -408,7 +490,7 @@ function runDigest() {
   db.prepare("INSERT INTO meta (key, value) VALUES ('digest_sent', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key);
   const from = localISO(new Date(now.getTime() + 864e5)), to = localISO(new Date(now.getTime() + 7 * 864e5));
   const items = db.prepare(
-    "SELECT * FROM items WHERE type IN ('evento','pranzo_cena','film_serie') AND date >= ? AND date <= ? ORDER BY date, time").all(from, to);
+    "SELECT * FROM items WHERE type = 'evento' AND date >= ? AND date <= ? ORDER BY date, time").all(from, to);
   if (!items.length) return;
   const lines = items.slice(0, 4).map((i) => `${prettyDate(i.date)}${i.time ? ' ' + i.time : ''}: ${clip(i.title, 40)}`);
   if (items.length > 4) lines.push(`…e altri ${items.length - 4}`);
@@ -481,34 +563,44 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/items' && method === 'GET') {
-    return send(res, 200, { items: listItems(), chat_last_id: db.prepare('SELECT COALESCE(MAX(id), 0) m FROM messages').get().m });
+    return send(res, 200, { items: listItems(user), chat_last_id: db.prepare('SELECT COALESCE(MAX(id), 0) m FROM messages').get().m });
+  }
+  if (p === '/api/users' && method === 'GET') {
+    return send(res, 200, { users: db.prepare('SELECT id, display_name FROM users ORDER BY display_name COLLATE NOCASE').all() });
   }
   if (p === '/api/items' && method === 'POST') {
     const b = await readBody(req);
-    const f = validateItem(b, false);
+    const f = typeRules(b.type, validateItem(b, false));
+    const extra = cleanExtra(b.type, b.extra);
     const r = db.prepare(
       `INSERT INTO items (type, title, notes, date, time, place, url, extra, done, user_id)
        VALUES (?,?,?,?,?,?,?,?,?,?)`)
-      .run(b.type, f.title, f.notes, f.date, f.time, f.place, f.url, cleanExtra(b.type, b.extra), f.done, user.id);
+      .run(b.type, f.title, f.notes, f.date, f.time, f.place, f.url, extra, f.done, user.id);
     const id = Number(r.lastInsertRowid);
-    if (Number.isInteger(b.from_message)) db.prepare('UPDATE messages SET item_id = ? WHERE id = ? AND item_id IS NULL').run(id, b.from_message);
-    notify(db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id), 'new_item', {
+    const isFund = b.type === 'colletta';
+    if (isFund) setExcluded(id, user.id, b.excluded);
+    else if (Number.isInteger(b.from_message)) db.prepare('UPDATE messages SET item_id = ? WHERE id = ? AND item_id IS NULL').run(id, b.from_message);
+    const it = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+    const targets = isFund ? fundPayers(it) : db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id);
+    const quota = isFund ? ` · ${Number(JSON.parse(extra).quota).toLocaleString('it-IT', { minimumFractionDigits: 2 })} € a testa` : '';
+    notify(targets, 'new_item', {
       title: TYPES[b.type].push,
-      body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? ' · ' + prettyDate(f.date) : ''}`,
+      body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? ' · ' + prettyDate(f.date) : ''}${quota}`,
       url: `/#/${b.type}`, tag: `item-${id}`,
     });
     return send(res, 201, { id });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)$/))) {
     const id = Number(m[1]);
-    const it = getItemOr404(id);
+    const it = getItemOr404(id, user);
     if (method === 'PUT') {
       assertCanEdit(user, it.user_id);
       const b = await readBody(req);
-      const f = validateItem(b, true);
+      const f = typeRules(it.type, validateItem(b, true));
       db.prepare(
         `UPDATE items SET title=?, notes=?, date=?, time=?, place=?, url=?, extra=?, done=?, updated_at=datetime('now') WHERE id=?`)
         .run(f.title, f.notes, f.date, f.time, f.place, f.url, cleanExtra(it.type, b.extra), f.done, id);
+      if (it.type === 'colletta' && Array.isArray(b.excluded)) setExcluded(id, it.user_id, b.excluded);
       if (f.date !== it.date || f.time !== it.time) db.prepare('DELETE FROM reminders_sent WHERE item_id = ?').run(id);
       return send(res, 200, { ok: true });
     }
@@ -519,14 +611,27 @@ async function handleApi(req, res, url) {
     }
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/done$/)) && method === 'PUT') {
-    // chiunque può segnare "provato / visto / visitato"
-    const it = getItemOr404(Number(m[1]));
+    // chiunque può segnare "provato / visto / visitato" (la raccolta fondi la chiude solo chi l'ha creata)
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type === 'colletta') assertCanEdit(user, it.user_id);
     const b = await readBody(req);
     db.prepare("UPDATE items SET done=?, updated_at=datetime('now') WHERE id=?").run(b.done ? 1 : 0, it.id);
     return send(res, 200, { ok: true });
   }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/paid$/)) && method === 'PUT') {
+    // "ho pagato": lo segna chi deve versare la quota, oppure chi ha creato la raccolta
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type !== 'colletta') throw new HttpError(400, 'Non è una raccolta fondi');
+    const b = await readBody(req);
+    const target = Number.isInteger(b.user_id) ? b.user_id : user.id;
+    if (target !== user.id) assertCanEdit(user, it.user_id);
+    if (!fundPayers(it).includes(target)) throw new HttpError(400, 'Questa persona non deve versare la quota');
+    if (b.paid) db.prepare('INSERT OR IGNORE INTO fund_paid (item_id, user_id) VALUES (?,?)').run(it.id, target);
+    else db.prepare('DELETE FROM fund_paid WHERE item_id = ? AND user_id = ?').run(it.id, target);
+    return send(res, 200, { ok: true });
+  }
   if ((m = p.match(/^\/api\/items\/(\d+)\/reaction$/)) && method === 'PUT') {
-    const it = getItemOr404(Number(m[1]));
+    const it = getItemOr404(Number(m[1]), user);
     const b = await readBody(req);
     if (b.value === null || b.value === '') {
       db.prepare('DELETE FROM reactions WHERE item_id=? AND user_id=?').run(it.id, user.id);
@@ -539,7 +644,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/comments$/))) {
-    const it = getItemOr404(Number(m[1]));
+    const it = getItemOr404(Number(m[1]), user);
     if (method === 'GET') {
       const rows = db.prepare(
         `SELECT c.id, c.body, c.created_at, c.user_id, u.display_name AS author
@@ -552,7 +657,7 @@ async function handleApi(req, res, url) {
       if (!body) throw new HttpError(400, 'Scrivi qualcosa');
       db.prepare('INSERT INTO comments (item_id, user_id, body) VALUES (?,?,?)').run(it.id, user.id, body);
       const others = [it.user_id, ...db.prepare('SELECT DISTINCT user_id FROM comments WHERE item_id = ?').all(it.id).map((c) => c.user_id)]
-        .filter((uid) => uid !== user.id);
+        .filter((uid) => uid !== user.id && canSee(it, uid));
       notify(others, 'comments', {
         title: `💬 ${user.display_name} ha commentato`, body: `“${clip(it.title, 50)}”: ${clip(body, 100)}`,
         url: `/#/${it.type}`, tag: `comment-${it.id}`,
@@ -563,6 +668,7 @@ async function handleApi(req, res, url) {
   if ((m = p.match(/^\/api\/comments\/(\d+)$/)) && method === 'DELETE') {
     const c = db.prepare('SELECT * FROM comments WHERE id = ?').get(Number(m[1]));
     if (!c) throw new HttpError(404, 'Commento non trovato');
+    getItemOr404(c.item_id, user);
     assertCanEdit(user, c.user_id);
     db.prepare('DELETE FROM comments WHERE id = ?').run(c.id);
     return send(res, 200, { ok: true });
@@ -574,7 +680,7 @@ async function handleApi(req, res, url) {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 60, 1), CHAT_MAX);
     const base = `SELECT m.id, m.user_id, m.body, m.created_at, m.item_id, u.display_name AS author,
         i.type AS item_type, i.title AS item_title
-      FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN items i ON i.id = m.item_id`;
+      FROM messages m JOIN users u ON u.id = m.user_id LEFT JOIN items i ON i.id = m.item_id AND i.type != 'colletta'`;
     let rows;
     if (after > 0) rows = db.prepare(`${base} WHERE m.id > ? ORDER BY m.id LIMIT 200`).all(after);
     else if (before > 0) rows = db.prepare(`${base} WHERE m.id < ? ORDER BY m.id DESC LIMIT ?`).all(before, limit).reverse();

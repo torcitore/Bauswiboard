@@ -173,5 +173,38 @@ html.vk .chat-shell { top: 0; height: auto; bottom: var(--kb, 0px); }
 .row-item.open .row-chev { transform: rotate(180deg); }
 .row-item.open .row-btn { padding-bottom: 4px; }
 .row-body .card { border: 0; box-shadow: none; background: transparent; padding: 0 14px 14px; }
-.cinema-box { margin-top: 6px; padding: 4px 12px 12px; border: 1.5px dashed var(--accent); border-radius: 12px; background: var(--accent-soft); }
-.cinema-note { margin: 10px 0 0; font-size: .88rem; }
+
+/* Eventi: scelta del tipo */
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.kinds .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.filters select.kind-sel { width: auto; min-height: 36px; padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: .9rem; }
+input[type=number] { width: 100%; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); min-height: 44px; }
+input[type=number]:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+
+/* Raccolta fondi */
+.chip.small { min-height: 30px; padding: 3px 10px; font-size: .82rem; }
+.fund { margin-top: 12px; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+.fund-sum { font-size: 1.02rem; }
+.fund-sum b { font-size: 1.25rem; color: var(--accent); }
+.bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 8px; }
+.bar span { display: block; height: 100%; background: var(--ok); border-radius: 99px; }
+.fund-me { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-weight: 600; }
+.fund-me.ok { background: #dcf3e5; color: var(--ok); }
+@media (prefers-color-scheme: dark) { .fund-me.ok { background: #1f3a2b; color: #7fd6a2; } }
+.fund-note { margin: 10px 0 0; font-size: .86rem; }
+.payers { list-style: none; margin: 10px 0 0; padding: 0; }
+.payers li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.payers li:first-child { border-top: 0; }
+.payers li.paid span { color: var(--ok); }
+.fund-link { display: block; margin-top: 8px; font-size: .9rem; font-weight: 600; text-decoration: none; background: var(--accent-soft); color: var(--accent); padding: 6px 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.excl { margin-top: 4px; }
+.excl-note { margin: 0 0 6px; font-size: .86rem; }
+.excl-list { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.excl-item { margin: 8px 0 0; }
+
+/* Novità */
+.news { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+.news li { display: flex; gap: 12px; align-items: flex-start; }
+.news-ic { font-size: 1.5rem; line-height: 1.2; }
+.news b { display: block; }
+.news p { margin: 2px 0 0; color: var(--muted); font-size: .93rem; }

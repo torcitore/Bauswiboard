@@ -1,36 +1,47 @@
 'use strict';
 // Bauswi — frontend. Nessun innerHTML: tutto il testo passa da textContent (sicuro contro XSS).
 
+const KINDS = [ // tipi di evento (si sceglie alla creazione)
+  ['Cinema', '🎬'], ['Pranzo', '🍽️'], ['Cena', '🌙'], ['Aperitivo', '🍹'], ['Brunch / colazione', '🥐'],
+  ['Festa', '🎉'], ['Gita', '🚶'], ['Sport', '⚽'], ['Altro', '✨'],
+];
 const TYPES = {
   evento: {
-    label: 'Eventi', one: 'Evento', icon: '🎉', dated: true, hint: 'Feste, uscite, tornei, gite…',
-    rsvp: true, fields: ['date', 'time', 'place', 'url', 'notes'],
+    label: 'Eventi', one: 'Evento', icon: '🎉', dated: true, hint: 'Cinema, pranzi e cene, feste, gite…',
+    rsvp: true, kinds: true, fields: ['date', 'time', 'place', 'url', 'notes'],
   },
-  pranzo_cena: {
-    label: 'Pranzi & cene', one: 'Pranzo / cena', icon: '🍽️', dated: true, hint: 'Già organizzati',
-    rsvp: true, fields: ['date', 'time', 'place', 'momento', 'notes'],
+  colletta: {
+    label: 'Raccolte fondi', one: 'Raccolta fondi', icon: '💰', hint: 'Quanto a testa per un evento o un regalo',
+    fund: true, doneLabel: 'Chiusa', todoLabel: 'Aperte', defaultFilter: 'todo', by: 'Organizza',
+    labels: { date: 'Entro il (facoltativo)', notes: 'Come si paga / dettagli' },
+    fields: ['quota', 'event_id', 'date', 'notes'],
   },
   ristorante: {
     label: 'Ristoranti', one: 'Ristorante', icon: '🍕', hint: 'Da provare',
-    like: 'Ci voglio andare', doneLabel: 'Provato', fields: ['place', 'cucina', 'url', 'notes'],
+    like: 'Ci voglio andare', doneLabel: 'Provato', todoLabel: 'Da provare', fields: ['place', 'cucina', 'url', 'notes'],
   },
   posto: {
     label: 'Posti', one: 'Posto', icon: '📍', hint: 'Dove andare',
-    like: 'Ci voglio andare', doneLabel: 'Visitato', fields: ['place', 'url', 'notes'],
+    like: 'Ci voglio andare', doneLabel: 'Visitato', todoLabel: 'Da visitare', fields: ['place', 'url', 'notes'],
   },
   ricetta: {
     label: 'Ricette', one: 'Ricetta', icon: '🥘', hint: 'Da condividere',
     like: 'Da provare', fields: ['ingredienti', 'procedimento', 'url', 'notes'],
   },
   film_serie: {
-    label: 'Film & serie', one: 'Film / serie', icon: '🎬', hint: 'Consigli',
-    like: 'Lo voglio vedere', doneLabel: 'Visto', fields: ['tipo', 'piattaforma', 'date', 'time', 'place', 'url', 'notes'],
+    label: 'Film & serie', one: 'Film / serie', icon: '🎬', hint: 'Consigli da guardare',
+    like: 'Lo voglio vedere', doneLabel: 'Visto', todoLabel: 'Da vedere', defaultFilter: 'todo', by: 'Consigliato da',
+    fields: ['tipo', 'piattaforma', 'url', 'notes'],
   },
   altro: {
     label: 'Altro', one: 'Idea', icon: '💡', hint: 'Tutto il resto',
     like: 'Mi piace', fields: ['date', 'url', 'notes'],
   },
 };
+const kindIcon = (k) => (KINDS.find(([n]) => n === k) || [0, '🎉'])[1];
+const iconOf = (it) => (it.type === 'evento' ? kindIcon(it.extra.kind) : TYPES[it.type].icon);
+const labelOf = (it) => (it.type === 'evento' && it.extra.kind && it.extra.kind !== 'Altro' ? it.extra.kind : TYPES[it.type].one);
+const money = (n) => Number(n).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' });
 const FIELD = {
   date: { label: 'Data', input: 'date' },
   time: { label: 'Ora', input: 'time' },
@@ -38,12 +49,21 @@ const FIELD = {
   url: { label: 'Link (facoltativo)', input: 'url', ph: 'https://…' },
   notes: { label: 'Note', input: 'textarea', ph: 'Scrivi qui i dettagli…' },
   cucina: { label: 'Tipo di cucina', input: 'text', extra: true, ph: 'es. pizza, sushi, trattoria' },
-  momento: { label: 'Momento', input: 'select', extra: true, options: ['Pranzo', 'Cena', 'Aperitivo', 'Colazione', 'Brunch'] },
   ingredienti: { label: 'Ingredienti', input: 'textarea', extra: true, ph: 'Uno per riga' },
   procedimento: { label: 'Procedimento', input: 'textarea', extra: true },
-  tipo: { label: 'Cos’è?', input: 'select', extra: true, options: ['Film', 'Serie TV', 'Documentario', 'Altro'] },
-  piattaforma: { label: 'Dove si guarda', input: 'text', extra: true, ph: 'es. Cinema, Netflix, Prime', list: ['Cinema', 'Netflix', 'Prime Video', 'Disney+', 'Sky', 'NOW', 'Apple TV+', 'RaiPlay', 'YouTube'] },
+  tipo: { label: 'Cos’è?', input: 'select', extra: true, options: () => ['Film', 'Serie TV', 'Documentario', 'Altro'] },
+  piattaforma: { label: 'Dove si guarda (facoltativo)', input: 'text', extra: true, ph: 'es. Netflix, Prime', list: ['Netflix', 'Prime Video', 'Disney+', 'Sky', 'NOW', 'Apple TV+', 'RaiPlay', 'YouTube'] },
+  quota: { label: 'Quota a testa (€)', input: 'number', extra: true, ph: 'es. 12,50', step: '0.01', min: '0.01' },
+  event_id: { label: 'Per quale evento? (facoltativo)', input: 'select', extra: true, options: () => eventChoices() },
 };
+// eventi tra cui scegliere per collegare una raccolta fondi: prima i prossimi, poi i passati
+function eventChoices() {
+  const t = today();
+  const ev = state.items.filter((i) => i.type === 'evento');
+  const next = ev.filter((i) => i.date >= t).sort((a, b) => a.date.localeCompare(b.date));
+  const rest = ev.filter((i) => !(i.date >= t)).sort((a, b) => b.date.localeCompare(a.date));
+  return [...next, ...rest].map((i) => [String(i.id), `${i.date ? fmtDate(i.date).replace(/^\S+ /, '') + ' · ' : ''}${i.title}`]);
+}
 const RSVP = [
   ['going', '✅ Ci sono'],
   ['maybe', '🤔 Forse'],
@@ -232,7 +252,36 @@ if (window.visualViewport) {
 }
 window.addEventListener('resize', syncViewport);
 
+// ---------- Novità: finestra mostrata una volta sola dopo un aggiornamento ----------
+// Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (con un id più recente, es. la data).
+const NEWS = [
+  {
+    id: '2026-12-11',
+    items: [
+      ['🎉', 'Eventi per tutto', 'Quando crei un evento scegli che tipo è: cinema, pranzo, cena, festa, gita… Pranzi & cene e cinema ora stanno qui, e puoi filtrare per tipo.'],
+      ['💰', 'Raccolte fondi', 'Segna quanto si deve dare a testa per un evento o un regalo. Ognuno tocca “Ho pagato”, e chi organizza può escludere chi non deve vederla (perfetta per le sorprese).'],
+      ['🎬', 'Film & serie da vedere', 'Ora sono una lista di consigli: quando l’hai guardato lo segni “Visto”.'],
+    ],
+  },
+];
+function maybeShowNews() {
+  if (!state.user || document.querySelector('.overlay')) return;
+  const key = 'bauswi_news_' + state.user.id;
+  let seen;
+  try { seen = localStorage.getItem(key) || ''; localStorage.setItem(key, NEWS[0].id); } catch { return; } // senza localStorage non la mostro, per non ripeterla sempre
+  const fresh = NEWS.filter((n) => n.id > seen).slice(0, 3);
+  if (!fresh.length) return;
+  const close = modal([
+    h('h2', {}, '✨ Novità'),
+    h('p', { class: 'muted' }, 'Bauswi è stato aggiornato. Ecco cosa c’è di nuovo:'),
+    h('ul', { class: 'news' }, fresh.flatMap((n) => n.items).map(([ic, t, d]) => h('li', {},
+      h('span', { class: 'news-ic', 'aria-hidden': 'true' }, ic), h('div', {}, h('b', {}, t), h('p', {}, d))))),
+    h('div', { class: 'modal-actions' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Ok, capito')),
+  ]);
+}
+
 // ---------- Avvio ----------
+const routeFromHash = () => { const r = location.hash.slice(2) || 'home'; return r === 'pranzo_cena' ? 'evento' : r; }; // vecchi link ai pranzi/cene
 async function boot() {
   try {
     const { user } = await api('GET', '/api/me');
@@ -240,9 +289,10 @@ async function boot() {
     await loadItems();
     syncPush();
   } catch { state.user = null; }
-  window.addEventListener('hashchange', () => { state.route = location.hash.slice(2) || 'home'; state.search = ''; window.scrollTo(0, 0); render(); });
-  state.route = location.hash.slice(2) || 'home';
+  window.addEventListener('hashchange', () => { state.route = routeFromHash(); state.search = ''; window.scrollTo(0, 0); render(); });
+  state.route = routeFromHash();
   render();
+  maybeShowNews();
   setInterval(() => {
     if (!state.user || document.hidden || document.querySelector('.overlay')) return;
     const a = document.activeElement;
@@ -275,6 +325,7 @@ function loginView() {
         await loadItems();
         render();
         syncPush();
+        maybeShowNews();
       } catch (ex) {
         err.textContent = ex.message; err.classList.remove('hidden'); btn.disabled = false; pass.value = ''; pass.focus();
       }
@@ -485,7 +536,7 @@ function msgMenu(m) {
   if (m.item_id && m.item_title) {
     items.push(btn(`${TYPES[m.item_type]?.icon || '📌'} Vai a “${m.item_title}”`, () => { close(); location.hash = `#/${m.item_type}`; }, 'soft'));
   } else {
-    items.push(btn('🎉 Trasforma in evento', () => convert('evento'), 'soft'), btn('🍽️ Trasforma in pranzo / cena', () => convert('pranzo_cena'), 'soft'));
+    items.push(btn('🎉 Trasforma in evento', () => convert('evento'), 'soft'));
   }
   items.push(btn('📋 Copia testo', async () => { close(); try { await navigator.clipboard.writeText(m.body); toast('Copiato ✓'); } catch { toast('Copia non riuscita'); } }));
   if (me.is_admin || me.id === m.user_id) {
@@ -523,17 +574,17 @@ function createMenu() {
 }
 
 // ---------- Home ----------
-// eventi, pranzi/cene e film al cinema con una data
-const isEventLike = (i) => TYPES[i.type].dated || (i.type === 'film_serie' && !!i.date);
+const isEventLike = (i) => i.type === 'evento';
 function upcoming() {
   const t = today();
   return state.items
     .filter((i) => isEventLike(i) && i.date >= t)
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 }
+// raccolte fondi aperte in cui devo ancora versare la quota
+const toPay = () => state.items.filter((i) => i.type === 'colletta' && !i.done && i.fund?.payers.some((p) => p.user_id === state.user.id && !p.paid));
 // Riga compatta (solo titolo e tipo): al tocco si apre la scheda completa
 function compactRow(it, list) {
-  const T = TYPES[it.type];
   const key = list + it.id; // la stessa scheda può stare in due elenchi: si aprono separatamente
   let open = state.expanded.has(key);
   const wrap = h('div', { class: 'row-item' });
@@ -546,9 +597,9 @@ function compactRow(it, list) {
       fill();
     },
   },
-  h('span', { class: 'row-ic', 'aria-hidden': 'true' }, T.icon),
+  h('span', { class: 'row-ic', 'aria-hidden': 'true' }, iconOf(it)),
   h('span', { class: 'row-title' }, it.title),
-  h('span', { class: 'row-type' }, T.one),
+  h('span', { class: 'row-type' }, labelOf(it)),
   h('span', { class: 'row-chev', 'aria-hidden': 'true' }, '▾'));
   function fill() {
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -563,11 +614,16 @@ function homeView() {
   const frag = h('div', {});
   const first = state.user.display_name.split(' ')[0];
   frag.append(h('h1', {}, `Ciao ${first}! 👋`));
+  const due = toPay();
+  if (due.length) {
+    frag.append(h('h2', { class: 'section' }, '💰 Da pagare'));
+    frag.append(h('div', { class: 'list compact' }, due.map((i) => compactRow(i, 'd'))));
+  }
   const up = upcoming().slice(0, 6);
   frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
   frag.append(up.length ? h('div', { class: 'list compact' }, up.map((i) => compactRow(i, 'u'))) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
 
-  const shown = new Set(up.map((i) => i.id));
+  const shown = new Set([...up, ...due].map((i) => i.id));
   const recent = state.items.filter((i) => !shown.has(i.id)).slice(0, 8); // senza ripetere quelli già sopra
   frag.append(h('h2', { class: 'section' }, '🆕 Ultime novità'));
   frag.append(recent.length ? h('div', { class: 'list compact' }, recent.map((i) => compactRow(i, 'r'))) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
@@ -577,20 +633,25 @@ function homeView() {
 // ---------- Liste ----------
 function listView(type) {
   const T = TYPES[type];
-  const f = state.filter[type] || (T.dated ? 'next' : 'all');
+  const f = state.filter[type] || (T.dated ? 'next' : T.defaultFilter || 'all');
   const setF = (v) => { state.filter[type] = v; render(); };
   const chips = T.dated
     ? [['next', 'Prossimi'], ['past', 'Passati'], ['all', 'Tutti']]
-    : T.doneLabel ? [['all', 'Tutti'], ['todo', 'Da fare'], ['done', T.doneLabel]] : [];
+    : T.doneLabel ? [['all', 'Tutti'], ['todo', T.todoLabel || 'Da fare'], ['done', T.doneLabel]] : [];
   const search = h('input', {
     type: 'text', placeholder: 'Cerca…', value: state.search, 'aria-label': 'Cerca',
     oninput: (e) => { state.search = e.target.value; renderList(); },
   });
+  const kindSel = T.kinds ? h('select', {
+    class: 'kind-sel', 'aria-label': 'Tipo di evento',
+    onchange: (e) => { state.kindFilter = e.target.value; renderList(); },
+  }, h('option', { value: '' }, 'Tutti i tipi'), KINDS.map(([k, ic]) => h('option', { value: k, selected: state.kindFilter === k }, `${ic} ${k}`))) : null;
   const listBox = h('div', {});
   const renderList = () => {
     const q = state.search.trim().toLowerCase();
     const t = today();
     let items = state.items.filter((i) => i.type === type);
+    if (T.kinds && state.kindFilter) items = items.filter((i) => i.extra.kind === state.kindFilter);
     if (T.dated) {
       if (f === 'next') items = items.filter((i) => !i.date || i.date >= t);
       if (f === 'past') items = items.filter((i) => i.date && i.date < t);
@@ -598,6 +659,7 @@ function listView(type) {
     } else {
       if (f === 'todo') items = items.filter((i) => !i.done);
       if (f === 'done') items = items.filter((i) => i.done);
+      items.sort((a, b) => a.done - b.done); // quelli già fatti/visti in fondo (l'ordine resta dal più recente)
     }
     if (q) items = items.filter((i) => [i.title, i.notes, i.place, i.author, ...Object.values(i.extra)].join(' ').toLowerCase().includes(q));
     listBox.replaceChildren(items.length
@@ -607,34 +669,71 @@ function listView(type) {
   renderList();
   return h('div', {},
     h('div', { class: 'page-head' }, h('h1', {}, `${T.icon} ${T.label}`)),
-    h('div', { class: 'filters' }, search, chips.map(([k, l]) => h('button', { class: 'chip' + (f === k ? ' on' : ''), onclick: () => setF(k) }, l))),
+    h('div', { class: 'filters' }, search, kindSel, chips.map(([k, l]) => h('button', { class: 'chip' + (f === k ? ' on' : ''), onclick: () => setF(k) }, l))),
     listBox);
+}
+
+// ---------- Raccolta fondi: chi deve versare, chi ha già pagato ----------
+function fundBox(it) {
+  const me = state.user, payers = it.fund.payers;
+  const isOwner = me.id === it.user_id, canManage = isOwner || me.is_admin;
+  const quota = Number(it.extra.quota);
+  const nPaid = payers.filter((p) => p.paid).length;
+  const setPaid = async (uid, paid) => {
+    try { await api('PUT', `/api/items/${it.id}/paid`, { user_id: uid, paid }); toast(paid ? 'Segnato come pagato ✓' : 'Pagamento annullato'); await refresh(); } catch (e) { toast(e.message); }
+  };
+  const bar = h('div', { class: 'bar', role: 'img', 'aria-label': `${nPaid} su ${payers.length} hanno pagato` }, h('span', {}));
+  bar.firstChild.style.width = (payers.length ? Math.round((nPaid / payers.length) * 100) : 0) + '%';
+  const box = h('div', { class: 'fund' },
+    h('div', { class: 'fund-sum' }, h('b', {}, money(quota)), ' a testa',
+      payers.length ? h('span', { class: 'muted' }, ` · pagato ${money(quota * nPaid)} su ${money(quota * payers.length)}`) : h('span', { class: 'muted' }, ' · nessuno deve versare')),
+    payers.length ? bar : null);
+  const mine = payers.find((p) => p.user_id === me.id);
+  if (mine) {
+    box.append(h('div', { class: 'fund-me' + (mine.paid ? ' ok' : '') },
+      h('span', {}, mine.paid ? `✅ Hai pagato ${money(quota)}` : `Tu devi versare ${money(quota)}`),
+      h('button', { class: 'btn small ' + (mine.paid ? 'ghost' : ''), type: 'button', onclick: () => setPaid(me.id, !mine.paid) }, mine.paid ? 'Annulla' : '✅ Ho pagato')));
+  } else if (isOwner) {
+    box.append(h('p', { class: 'muted fund-note' }, 'Raccogli tu: gli altri segnano quando hanno versato, ma puoi segnarlo anche tu.'));
+  }
+  if (payers.length) {
+    box.append(h('ul', { class: 'payers' }, payers.map((p) => h('li', { class: p.paid ? 'paid' : '' },
+      h('span', {}, (p.paid ? '✅ ' : '⏳ ') + p.name),
+      canManage && p.user_id !== me.id
+        ? h('button', { class: 'chip small', type: 'button', onclick: () => setPaid(p.user_id, !p.paid) }, p.paid ? 'Annulla' : 'Segna pagato')
+        : null))));
+  }
+  if (it.fund.excluded?.length) box.append(h('p', { class: 'muted fund-note' }, '🙈 Non la vedono: ' + it.fund.excluded.map((e) => e.name).join(', ')));
+  return box;
 }
 
 // ---------- Scheda ----------
 function card(it, opts = {}) {
   const T = TYPES[it.type];
-  const rsvp = T.rsvp || (it.type === 'film_serie' && !!it.date);
+  const rsvp = !!T.rsvp;
   const me = state.user;
   const canEdit = me.is_admin || me.id === it.user_id;
   const past = isEventLike(it) && it.date && it.date < today();
   const meta = [];
-  if (it.date) meta.push(h('span', {}, '🗓 ' + fmtDate(it.date, it.time)));
+  if (it.type === 'evento' && it.extra.kind && it.extra.kind !== 'Altro') meta.push(h('span', {}, `${kindIcon(it.extra.kind)} ${it.extra.kind}`));
+  if (it.date) meta.push(h('span', {}, (T.fund ? '⏳ Entro il ' + fmtDate(it.date) : '🗓 ' + fmtDate(it.date, it.time))));
   if (it.place) meta.push(h('span', {}, '📍 ' + it.place));
-  if (it.extra.momento) meta.push(h('span', {}, '🕑 ' + it.extra.momento));
   if (it.extra.cucina) meta.push(h('span', {}, '🍴 ' + it.extra.cucina));
   if (it.extra.tipo) meta.push(h('span', {}, '🎞 ' + it.extra.tipo));
   if (it.extra.piattaforma) meta.push(h('span', {}, '📺 ' + it.extra.piattaforma));
+  const linked = T.fund && it.extra.event_id ? state.items.find((i) => i.type === 'evento' && String(i.id) === it.extra.event_id) : null;
+  if (linked) meta.push(h('span', {}, `${iconOf(linked)} ${linked.title}${linked.date ? ' · ' + fmtDate(linked.date) : ''}`));
   const link = safeUrl(it.url);
   const badges = [it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null];
 
   const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
     h('div', { class: 'card-head' },
-      opts.hideTitle ? null : h('div', { class: 'card-ic', 'aria-hidden': 'true' }, T.icon),
+      opts.hideTitle ? null : h('div', { class: 'card-ic', 'aria-hidden': 'true' }, iconOf(it)),
       h('div', { class: 'card-title' },
         opts.hideTitle ? null : h('h3', {}, it.title, ...badges),
         meta.length || (opts.hideTitle && badges.some(Boolean)) ? h('div', { class: 'meta' }, opts.hideTitle ? badges : null, meta) : null),
       canEdit ? h('button', { class: 'menu-btn', 'aria-label': 'Modifica', title: 'Modifica', onclick: () => itemModal(it.type, it) }, '✏️') : null),
+    T.fund && it.fund ? fundBox(it) : null,
     it.notes ? h('p', { class: 'notes' }, it.notes) : null,
     it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
     it.extra.procedimento ? h('div', { class: 'extra' }, h('b', {}, 'Procedimento'), h('div', {}, it.extra.procedimento)) : null,
@@ -652,12 +751,12 @@ function card(it, opts = {}) {
       const on = it.reactions.some((r) => r.user_id === me.id && r.value === v);
       actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react(v), 'aria-pressed': on }, n ? `${label} · ${n}` : label));
     }
-  } else {
+  } else if (T.like) {
     const likes = it.reactions.filter((r) => r.value === 'like');
     const on = likes.some((r) => r.user_id === me.id);
     actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react('like'), 'aria-pressed': on }, `👍 ${T.like}${likes.length ? ' · ' + likes.length : ''}`));
   }
-  if (T.doneLabel) {
+  if (T.doneLabel && (!T.fund || canEdit)) { // la raccolta fondi la chiude solo chi l'ha creata
     actions.append(h('button', {
       class: 'chip' + (it.done ? ' on-ok' : ''), 'aria-pressed': it.done,
       onclick: async () => { try { await api('PUT', `/api/items/${it.id}/done`, { done: !it.done }); await refresh(); } catch (e) { toast(e.message); } },
@@ -668,7 +767,20 @@ function card(it, opts = {}) {
     class: 'chip' + (open ? ' on' : ''),
     onclick: () => { open ? state.openComments.delete(it.id) : state.openComments.add(it.id); render(); },
   }, `💬 ${it.comment_count || 'Commenta'}`));
+  if (it.type === 'evento') {
+    actions.append(h('button', {
+      class: 'chip', type: 'button', title: 'Quanto si deve dare a testa',
+      onclick: () => itemModal('colletta', null, { values: { title: it.title, extra: { event_id: String(it.id) } } }),
+    }, '💰 Raccolta fondi'));
+  }
   el.append(actions);
+  if (it.type === 'evento') {
+    for (const f of state.items.filter((i) => i.type === 'colletta' && i.extra.event_id === String(it.id))) {
+      const mine = f.fund?.payers.find((p) => p.user_id === me.id);
+      el.append(h('a', { class: 'fund-link', href: '#/colletta' },
+        `💰 ${f.title} · ${money(f.extra.quota)} a testa`, f.done ? ' · chiusa' : mine && !mine.paid ? ' · da pagare' : ''));
+    }
+  }
 
   const names = (v) => it.reactions.filter((r) => r.value === v).map((r) => r.name);
   if (rsvp) {
@@ -677,7 +789,7 @@ function card(it, opts = {}) {
   } else if (names('like').length) {
     el.append(h('div', { class: 'people' }, names('like').join(', ')));
   }
-  el.append(h('div', { class: 'byline' }, `Aggiunto da ${it.author}`));
+  el.append(h('div', { class: 'byline' }, `${T.by || 'Aggiunto da'} ${it.author}`));
   if (open) el.append(commentsBox(it));
   return el;
 }
@@ -727,38 +839,57 @@ function itemModal(type, existing, prefill) {
   const err = h('div', { class: 'error hidden', role: 'alert' });
   const rows = [];
   for (const key of ['title', ...T.fields]) {
-    const F = key === 'title' ? { label: 'Titolo', input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : '' } : FIELD[key];
+    const F = key === 'title'
+      ? { label: type === 'colletta' ? 'Per cosa?' : 'Titolo', input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : type === 'colletta' ? 'es. Regalo per Marco, Cena di sabato' : '' }
+      : { ...FIELD[key], label: T.labels?.[key] || FIELD[key].label };
     const src = existing || prefill?.values;
     const val = key === 'title' ? src?.title : F.extra ? src?.extra?.[key] : src?.[key];
     let el;
     if (F.input === 'textarea') el = h('textarea', { id: 'f-' + key, placeholder: F.ph || false, value: val || '', maxlength: 5000 });
     else if (F.input === 'select') {
-      el = h('select', { id: 'f-' + key }, h('option', { value: '' }, '—'), F.options.map((o) => h('option', { value: o, selected: o === val }, o)));
-    } else el = h('input', { id: 'f-' + key, type: F.input, placeholder: F.ph || false, value: val || '', maxlength: key === 'title' ? 120 : 500, required: key === 'title', list: F.list ? 'dl-' + key : false, autocomplete: F.list ? 'off' : false });
+      el = h('select', { id: 'f-' + key }, h('option', { value: '' }, '—'),
+        F.options().map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h('option', { value: v, selected: v === val }, l); }));
+    } else el = h('input', {
+      id: 'f-' + key, type: F.input, placeholder: F.ph || false, value: val || '', maxlength: key === 'title' ? 120 : 500,
+      required: key === 'title' || key === 'quota', list: F.list ? 'dl-' + key : false, autocomplete: F.list ? 'off' : false,
+      step: F.step || false, min: F.min || false, inputmode: F.input === 'number' ? 'decimal' : false,
+    });
     inputs[key] = el;
     rows.push([key, h('div', {}, h('label', { for: 'f-' + key }, F.label), el, F.list ? h('datalist', { id: 'dl-' + key }, F.list.map((o) => h('option', { value: o }))) : null)]);
   }
-  // date + ora affiancate
   const body = [];
-  const take = (k) => rows.find(([key]) => key === k)?.[1];
-  let cinema = null; // film/serie: se è "cinema" si può dare una data e diventa un appuntamento
+  // evento: prima di tutto si sceglie di che tipo è (cinema, cena, festa…)
+  let kind = existing?.extra?.kind || prefill?.values?.extra?.kind || '';
+  if (T.kinds) {
+    const kb = h('div', { class: 'kinds', role: 'radiogroup', 'aria-label': 'Tipo di evento' });
+    const paint = () => {
+      for (const b of kb.children) { const on = b.dataset.kind === kind; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
+      inputs.title.placeholder = kind === 'Cinema' ? 'es. titolo del film' : '';
+    };
+    for (const [k, ic] of KINDS) {
+      kb.append(h('button', { class: 'chip', type: 'button', role: 'radio', 'data-kind': k, onclick: () => { kind = kind === k ? '' : k; paint(); } }, `${ic} ${k}`));
+    }
+    body.push(h('div', {}, h('label', {}, 'Che tipo di evento è?'), kb));
+    setTimeout(paint, 0);
+  }
   for (let i = 0; i < rows.length; i++) {
     const [k, node] = rows[i];
-    if (type === 'film_serie' && (k === 'date' || k === 'time' || k === 'place')) {
-      if (k === 'date') {
-        cinema = h('div', { class: 'cinema-box' },
-          h('p', { class: 'muted cinema-note' }, '🎟 Andate al cinema? Segna quando: diventa un appuntamento e gli altri potranno dire se ci sono.'),
-          h('div', { class: 'row' }, take('date'), take('time')), take('place'));
-        body.push(cinema);
-      }
-      continue;
-    }
     if (k === 'date' && rows[i + 1]?.[0] === 'time') { body.push(h('div', { class: 'row' }, node, rows[i + 1][1])); i++; } else body.push(node);
   }
-  if (cinema) {
-    const sync = () => cinema.classList.toggle('hidden', !/cinema/i.test(inputs.piattaforma.value) && !inputs.date.value);
-    inputs.piattaforma.addEventListener('input', sync);
-    sync();
+  // raccolta fondi: chi escludere (non la vedrà e non dovrà versare)
+  let exclBox = null;
+  const excluded = new Set((existing?.fund?.excluded || []).map((e) => e.user_id));
+  if (T.fund) {
+    const owner = existing ? existing.user_id : state.user.id;
+    exclBox = h('div', { class: 'excl-list' }, h('small', { class: 'muted' }, 'Caricamento…'));
+    body.push(h('div', { class: 'excl' },
+      h('label', {}, '🙈 Escludi qualcuno (facoltativo)'),
+      h('p', { class: 'muted excl-note' }, 'Chi escludi non vedrà questa raccolta e non deve versare la quota: utile per i regali a sorpresa. Chi organizza non versa.'),
+      exclBox));
+    api('GET', '/api/users').then(({ users }) => {
+      exclBox.replaceChildren(...users.filter((u) => u.id !== owner).map((u) => h('label', { class: 'check excl-item', for: 'x-' + u.id },
+        h('input', { type: 'checkbox', id: 'x-' + u.id, 'data-uid': u.id, checked: excluded.has(u.id) }), u.display_name)));
+    }).catch((e) => { exclBox.replaceChildren(h('small', { class: 'error' }, e.message)); });
   }
   let doneBox = null;
   if (T.doneLabel) {
@@ -775,7 +906,11 @@ function itemModal(type, existing, prefill) {
       for (const [k, el] of Object.entries(inputs)) {
         if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
       }
-      if (cinema && cinema.classList.contains('hidden')) { payload.date = ''; payload.time = ''; payload.place = ''; }
+      if (T.kinds) payload.extra.kind = kind || 'Altro';
+      if (T.fund && exclBox) { // se l'elenco persone non si è caricato non tocco gli esclusi
+        const boxes = [...exclBox.querySelectorAll('input[data-uid]')];
+        if (boxes.length) payload.excluded = boxes.filter((b) => b.checked).map((b) => Number(b.dataset.uid));
+      }
       save.disabled = true; err.classList.add('hidden');
       try {
         if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);

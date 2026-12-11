@@ -1,6 +1,13 @@
 # Bauswi
 
-Bacheca condivisa per amici/famiglia: eventi, pranzi e cene, ristoranti da provare, posti, ricette, film e serie, idee varie.
+Bacheca condivisa per amici/famiglia: eventi, raccolte fondi, ristoranti da provare, posti, ricette, film e serie, idee varie.
+
+- **Eventi**: alla creazione si sceglie di che tipo sono (cinema, pranzo, cena, aperitivo, festa, gita, sport…) e si può filtrare per tipo.
+- **Raccolte fondi**: si indica la quota a testa (anche collegandola a un evento) e si possono **escludere** delle persone:
+  chi è escluso non la vede affatto (utile per i regali a sorpresa) e non deve versare. Chi organizza non versa.
+  Ognuno segna "Ho pagato"; anche chi organizza può segnarlo per gli altri e chiudere la raccolta.
+- **Film & serie**: lista di consigli da guardare, da segnare come "Visto". Il cinema è un tipo di evento.
+
 Accesso con nome utente + password; gli utenti li crea l'amministratore dall'app.
 
 Zero dipendenze npm: Node 22.13+ (usa `node:sqlite`), database SQLite in `data/`.
@@ -22,14 +29,14 @@ la password generata viene mostrata una sola volta.
 
 ## Notifiche push
 Ognuno le attiva dal proprio account (🔔 Notifiche → "Attiva su questo dispositivo"): nuovi contenuti, promemoria
-(24 h e 2 h prima di eventi e cene, per chi ha detto "ci sono"/"forse"), commenti, riepilogo della domenica sera e,
+(24 h e 2 h prima degli eventi, per chi ha detto "ci sono"/"forse"), commenti, riepilogo della domenica sera e,
 i messaggi della chat (tutte disattivabili una per una). Su iPhone vanno attivate dopo "Aggiungi alla schermata Home".
 Sono Web Push con chiavi VAPID generate al primo avvio in `data/vapid.json` (non perderle, o i dispositivi vanno ri-iscritti).
 Per provare senza inviare: `PUSH_DRY_RUN=1`.
 
 ## Chat
 Tab 💬 Chat: solo messaggi, restano gli ultimi 1000. Tenendo premuto un messaggio (o tasto destro) si può trasformarlo
-in evento o in pranzo/cena: il messaggio poi mostra il link alla scheda creata.
+in evento: il messaggio poi mostra il link alla scheda creata.
 
 ## Backup
 Tutto è in `data/bauswi.db` (con i file `-wal`/`-shm`): copia la cartella `data/` a container fermo.
