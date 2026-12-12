@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS proposal_ai ( -- parere automatico di Claude su una p
   summary TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS item_images ( -- disegni e immagini allegati alle proposte (solo PNG, JPEG, WebP)
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS item_images_item ON item_images(item_id);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -278,6 +286,33 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
+// Immagini allegate alle proposte: si accettano solo file che sono davvero PNG, JPEG o WebP (si guarda il contenuto, non il nome)
+const MAX_IMAGES = 4, MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new HttpError(413, 'Immagine troppo grande (massimo 4 MB)')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+function sniffImage(b) {
+  if (b.length > 12 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+function sendImage(res, row) {
+  res.writeHead(200, {
+    'Content-Type': row.mime, 'Content-Length': row.data.length, 'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=31536000, immutable', // il contenuto di un id non cambia mai
+  });
+  res.end(row.data);
+}
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 // ---------- Elementi ----------
@@ -409,6 +444,8 @@ function listItems(user) {
   for (const v of db.prepare('SELECT v.option_id, v.user_id, u.display_name AS name FROM poll_votes v JOIN users u ON u.id = v.user_id ORDER BY u.display_name COLLATE NOCASE').all()) {
     (votesBy.get(v.option_id) || votesBy.set(v.option_id, []).get(v.option_id)).push({ user_id: v.user_id, name: v.name });
   }
+  const imgs = new Map();
+  for (const r of db.prepare('SELECT id, item_id FROM item_images ORDER BY id').all()) (imgs.get(r.item_id) || imgs.set(r.item_id, []).get(r.item_id)).push(r.id);
   const reviews = user.is_admin ? new Map(db.prepare('SELECT * FROM proposal_ai').all().map((r) => [r.item_id, r])) : null;
   const items = all.filter((i) => i.type !== 'colletta' || i.user_id === user.id || !excl.get(i.id)?.has(user.id));
   const reacts = db.prepare(
@@ -427,6 +464,7 @@ function listItems(user) {
       // la lista degli esclusi la vede solo chi può modificare
       if (user.is_admin || user.id === i.user_id) o.fund.excluded = users.filter((u) => ex.has(u.id)).map((u) => ({ user_id: u.id, name: u.display_name }));
     }
+    if (i.type === 'proposta') o.images = imgs.get(i.id) || [];
     if (i.type === 'proposta' && reviews) { // il parere lo vedono solo gli admin
       const r = reviews.get(i.id);
       o.review = r ? { state: r.state, effort: r.effort, parere: r.parere, note: r.admin_note, branch: r.branch, summary: r.summary } : { state: 'pending' };
@@ -682,6 +720,7 @@ function runScheduled() {
 // Solo da localhost e con una chiave segreta (BOT_TOKEN); da fuori (Caddy aggiunge X-Forwarded-For) risponde come se non esistesse.
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
 async function handleBot(req, res, p, method) {
+  let m;
   const tok = String(req.headers['x-bot-token'] || '');
   const ok = BOT_TOKEN.length >= 32 && !req.headers['x-forwarded-for'] && tok.length === BOT_TOKEN.length &&
     crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(BOT_TOKEN));
@@ -695,10 +734,17 @@ async function handleBot(req, res, p, method) {
     const base = `SELECT i.id, i.title, i.notes, u.display_name AS author, r.parere, r.admin_note AS note
       FROM items i JOIN users u ON u.id = i.user_id LEFT JOIN proposal_ai r ON r.item_id = i.id
       WHERE i.type = 'proposta' AND i.done = 0 AND i.extra NOT LIKE '%Scartata%'`;
+    const withImages = (rows) => rows.map((r) => ({ ...r, images: db.prepare('SELECT id FROM item_images WHERE item_id = ? ORDER BY id').all(r.id).map((x) => x.id) }));
     return send(res, 200, {
-      review: db.prepare(`${base} AND COALESCE(r.state, 'pending') = 'pending' ORDER BY i.id`).all(),
-      implement: db.prepare(`${base} AND r.state = 'approved' ORDER BY i.id`).all(),
+      // si aspettano 90 secondi dalla creazione: le immagini si caricano subito dopo il testo
+      review: withImages(db.prepare(`${base} AND COALESCE(r.state, 'pending') = 'pending' AND i.created_at <= datetime('now', '-90 seconds') ORDER BY i.id`).all()),
+      implement: withImages(db.prepare(`${base} AND r.state = 'approved' ORDER BY i.id`).all()),
     });
+  }
+  if ((m = p.match(/^\/api\/bot\/image\/(\d+)$/)) && method === 'GET') {
+    const row = db.prepare('SELECT * FROM item_images WHERE id = ?').get(Number(m[1]));
+    if (!row) throw new HttpError(404, 'Non trovata');
+    return sendImage(res, row);
   }
   const b = method === 'POST' ? await readBody(req) : {};
   const id = Number(b.item_id), it = Number.isInteger(id) ? db.prepare("SELECT * FROM items WHERE id = ? AND type = 'proposta'").get(id) : null;
@@ -922,6 +968,28 @@ async function handleApi(req, res, url) {
     if (JSON.parse(it.extra).multi !== '1' && ids.length > 1) throw new HttpError(400, 'Si può scegliere una sola risposta');
     db.prepare('DELETE FROM poll_votes WHERE user_id = ? AND option_id IN (SELECT id FROM poll_options WHERE item_id = ?)').run(user.id, it.id);
     for (const id of ids) db.prepare('INSERT INTO poll_votes (option_id, user_id) VALUES (?,?)').run(id, user.id);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/images$/)) && method === 'POST') {
+    // disegni o immagini per una proposta: li allega chi l'ha scritta (o un admin); il corpo è il file stesso
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type !== 'proposta') throw new HttpError(400, 'Le immagini si allegano solo alle proposte');
+    assertCanEdit(user, it.user_id);
+    if (db.prepare('SELECT COUNT(*) n FROM item_images WHERE item_id = ?').get(it.id).n >= MAX_IMAGES) throw new HttpError(400, `Al massimo ${MAX_IMAGES} immagini`);
+    const buf = await readRaw(req, MAX_IMAGE_BYTES);
+    const mime = sniffImage(buf);
+    if (!mime) throw new HttpError(400, 'Il file non è un\'immagine valida (servono PNG, JPEG o WebP)');
+    const r = db.prepare('INSERT INTO item_images (item_id, mime, data) VALUES (?,?,?)').run(it.id, mime, buf);
+    db.prepare("UPDATE items SET updated_at = datetime('now') WHERE id = ?").run(it.id);
+    return send(res, 201, { id: Number(r.lastInsertRowid) });
+  }
+  if ((m = p.match(/^\/api\/images\/(\d+)$/)) && (method === 'GET' || method === 'DELETE')) {
+    const row = db.prepare('SELECT * FROM item_images WHERE id = ?').get(Number(m[1]));
+    const it = row ? getItemOr404(row.item_id, user) : null;
+    if (!row || !it) throw new HttpError(404, 'Immagine non trovata');
+    if (method === 'GET') return sendImage(res, row);
+    assertCanEdit(user, it.user_id);
+    db.prepare('DELETE FROM item_images WHERE id = ?').run(row.id);
     return send(res, 200, { ok: true });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/review$/)) && method === 'PUT') {

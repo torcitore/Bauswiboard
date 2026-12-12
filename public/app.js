@@ -321,6 +321,12 @@ window.addEventListener('resize', syncViewport);
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
   {
+    id: '2026-12-12.7',
+    items: [
+      ['🖼', 'Disegni nelle proposte', 'Quando scrivi una proposta puoi allegare fino a 4 disegni, schizzi o screenshot: foto dal telefono o file. Toccali per ingrandirli.'],
+    ],
+  },
+  {
     id: '2026-12-12.6',
     items: [
       ['🧭', 'Barra in basso', 'Home, Chat, un ＋ per aggiungere, Eventi e Sondaggi: tutto a portata di pollice. Le altre sezioni sono riquadri in Home.'],
@@ -965,6 +971,8 @@ function card(it, opts = {}) {
     T.fund && it.fund ? fundBox(it) : null,
     T.poll && it.poll ? pollBox(it) : null,
     it.notes ? h('p', { class: 'notes' }, it.notes) : null,
+    it.images?.length ? h('div', { class: 'prop-imgs' }, it.images.map((id) => h('button', { class: 'prop-img', type: 'button', 'aria-label': 'Ingrandisci l’immagine', onclick: () => lightbox(id) },
+      h('img', { src: `/api/images/${id}`, alt: 'Immagine della proposta', loading: 'lazy' })))) : null,
     datePoll ? h('div', { class: 'date-poll' },
       h('b', {}, '🗳 Quando? Vota giorno e ora' + (datePoll.date && !datePoll.poll.closed ? ' · chiude ' + fmtDate(datePoll.date, datePoll.time) : '')),
       pollBox(datePoll)) : null,
@@ -1062,6 +1070,67 @@ function commentsBox(it) {
   return box;
 }
 
+// ---------- Immagini nelle proposte ----------
+const MAX_IMAGES = 4;
+// la foto del telefono pesa troppo: si riduce (lato lungo 1600 px, JPEG) prima di inviarla
+async function shrinkImage(file) {
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) throw new Error(`“${file.name}” non sembra un'immagine`);
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bmp.width * k)); canvas.height = Math.max(1, Math.round(bmp.height * k));
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height); // i disegni trasparenti diventano su fondo bianco
+  g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  let blob = null;
+  for (const q of [0.88, 0.72, 0.55]) {
+    blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', q));
+    if (blob && blob.size <= 3.5e6) return { blob, canvas };
+  }
+  throw new Error(`“${file.name}” è troppo pesante`);
+}
+function lightbox(id) {
+  const close = modal([
+    h('img', { class: 'lightbox-img', src: `/api/images/${id}`, alt: 'Immagine della proposta' }),
+    h('div', { class: 'modal-actions' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Chiudi')),
+  ]);
+}
+// scelta delle immagini nel modulo: restituisce il blocco da mostrare e commit(id) per salvarle dopo la proposta
+function imagePicker(existingIds) {
+  const kept = new Set(existingIds), added = [];
+  const row = h('div', { class: 'thumbs' });
+  const msg = h('p', { class: 'error hidden' });
+  const input = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', 'aria-label': 'Scegli le immagini' });
+  const addBtn = h('button', { class: 'btn small soft', type: 'button', onclick: () => input.click() }, '🖼 Aggiungi un disegno o un’immagine');
+  const thumb = (node, onRemove) => h('div', { class: 'thumb' }, node, h('button', { class: 'thumb-x', type: 'button', 'aria-label': 'Togli questa immagine', onclick: onRemove }, '✕'));
+  const paint = () => {
+    row.replaceChildren(
+      ...[...kept].map((id) => thumb(h('img', { src: `/api/images/${id}`, alt: 'Immagine allegata' }), () => { kept.delete(id); paint(); })),
+      ...added.map((a) => thumb(a.canvas, () => { added.splice(added.indexOf(a), 1); paint(); })));
+    addBtn.classList.toggle('hidden', kept.size + added.length >= MAX_IMAGES);
+  };
+  input.addEventListener('change', async () => {
+    msg.classList.add('hidden');
+    for (const f of [...input.files]) {
+      if (kept.size + added.length >= MAX_IMAGES) { msg.textContent = `Al massimo ${MAX_IMAGES} immagini`; msg.classList.remove('hidden'); break; }
+      try { added.push(await shrinkImage(f)); } catch (ex) { msg.textContent = ex.message; msg.classList.remove('hidden'); }
+    }
+    input.value = ''; paint();
+  });
+  paint();
+  return {
+    node: h('div', {}, h('label', {}, 'Disegni o immagini (facoltativo)'), row, addBtn, input, msg),
+    async commit(itemId) {
+      for (const id of existingIds) if (!kept.has(id)) await api('DELETE', `/api/images/${id}`);
+      for (const a of added) {
+        const res = await fetch(`/api/items/${itemId}/images`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: a.blob })
+          .catch(() => { throw new Error('un’immagine non è stata caricata (connessione interrotta o file troppo pesante)'); });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'immagine non caricata');
+      }
+    },
+  };
+}
+
 // ---------- Modali ----------
 function modal(content, kind) {
   const overlay = h('div', { class: 'overlay' + (kind ? ` ${kind}-overlay` : ''), onmousedown: (e) => { if (e.target === overlay) close(); } }, h('div', { class: 'modal' + (kind ? ` ${kind}` : ''), role: 'dialog', 'aria-modal': 'true' }, content));
@@ -1118,6 +1187,9 @@ function itemModal(type, existing, prefill) {
     const [k, node] = rows[i];
     if (k === 'date' && rows[i + 1]?.[0] === 'time') { whenRow = h('div', { class: 'row' }, node, rows[i + 1][1]); body.push(whenRow); i++; } else body.push(node);
   }
+  // proposte: disegni o immagini da allegare (Claude le guarda quando scrive il parere)
+  const pics = type === 'proposta' ? imagePicker(existing?.images || []) : null;
+  if (pics) body.push(pics.node);
   // evento "da organizzare": niente data e ora, si decidono poi con un sondaggio
   let planBox = null;
   if (type === 'evento') {
@@ -1219,9 +1291,11 @@ function itemModal(type, existing, prefill) {
       }
       saving = true; save.disabled = true; err.classList.add('hidden');
       try {
-        if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);
+        const saved = existing ? await api('PUT', `/api/items/${existing.id}`, payload) : await api('POST', '/api/items', payload);
+        let upErr = '';
+        if (pics) { try { await pics.commit(existing ? existing.id : saved.id); } catch (ex) { upErr = ex.message; } }
         close();
-        toast(existing ? 'Salvato ✓' : prefill?.messageId ? 'Creato dal messaggio ✓' : 'Aggiunto ✓');
+        toast(upErr ? `Salvato, ma ${upErr}` : existing ? 'Salvato ✓' : prefill?.messageId ? 'Creato dal messaggio ✓' : 'Aggiunto ✓');
         if (!existing && !prefill?.messageId && !eventId && state.route !== type) location.hash = `#/${type}`; // il sondaggio sulla data si vede già nell'evento
         await refresh();
       } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); saving = false; ready(); }

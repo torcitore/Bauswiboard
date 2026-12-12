@@ -22,6 +22,8 @@ for (const r of rows) {
   console.log(`#${r.id}  [${stato}]  ${r.title}`);
   console.log(`    di ${r.author}, ${r.created_at.slice(0, 10)} · 👍 ${r.votes}${r.voters ? ' (' + r.voters + ')' : ''}`);
   if (r.notes) console.log('    ' + r.notes.replace(/\n/g, '\n    '));
+  const nimg = db.prepare('SELECT COUNT(*) n FROM item_images WHERE item_id = ?').get(r.id).n;
+  if (nimg) console.log(`    🖼 ${nimg} immagini allegate (nell'app, sotto la proposta)`);
   for (const c of comments.all(r.id)) console.log(`    💬 ${c.author}: ${c.body}`);
   console.log();
 }

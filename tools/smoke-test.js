@@ -39,10 +39,15 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
       const r = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
       if (r.status !== 200) return null;
       const cookie = r.headers.get('set-cookie').split(';')[0];
-      return async (method, url, body) => {
+      const call = async (method, url, body) => {
         const x = await fetch(BASE + url, { method, headers: { cookie, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
         return { s: x.status, j: await x.json().catch(() => ({})) };
       };
+      call.raw = async (method, url, body) => { // corpo binario (immagini)
+        const x = await fetch(BASE + url, { method, headers: { cookie, ...(body ? { 'Content-Type': 'application/octet-stream' } : {}) }, body });
+        return { s: x.status, type: x.headers.get('content-type'), nosniff: x.headers.get('x-content-type-options') === 'nosniff', j: await x.json().catch(() => ({})) };
+      };
+      return call;
     };
     ok(!(await login('admin', 'sbagliata')), 'una password sbagliata viene rifiutata');
     const admin = await login('admin', 'smoke-test-password');
@@ -88,6 +93,18 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
     const opt = (await find(dp2.j.id)).poll.options[0].id;
     ok((await user('PUT', `/api/items/${dp2.j.id}/choose`, { option_id: opt })).s === 403, 'la data la sceglie solo chi organizza');
     ok((await admin('DELETE', `/api/items/${other.j.id}`)).s === 200 && !(await find(dp2.j.id)).extra.event_id, 'evento eliminato: sondaggio scollegato');
+    // immagini nelle proposte
+    const prop = list.j.items.find((i) => i.type === 'proposta');
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+    const up = async (id, body, who = user) => who.raw('POST', `/api/items/${id}/images`, body);
+    const im = await up(prop.id, PNG);
+    ok(im.s === 201, `caricamento immagine (${im.s})`);
+    ok((await up(prop.id, Buffer.from('<svg onload=alert(1)></svg>'))).s === 400, 'un file che non è un\'immagine viene rifiutato');
+    const got = await user.raw('GET', `/api/images/${im.j.id}`);
+    ok(got.s === 200 && got.type === 'image/png' && got.nosniff, 'immagine scaricabile, con il tipo giusto e nosniff');
+    ok((await user('GET', '/api/items')).j.items.find((i) => i.id === prop.id).images.length === 1, 'la proposta elenca le sue immagini');
+    ok((await user('DELETE', `/api/images/${im.j.id}`)).s === 200 && (await user.raw('GET', `/api/images/${im.j.id}`)).s === 404, 'immagine eliminata');
+    ok((await up(list.j.items.find((i) => i.type === 'evento').id, PNG)).s === 400, 'le immagini si allegano solo alle proposte');
     ok((await user('POST', '/api/chat', { body: 'ciao' })).s === 201 && (await user('GET', '/api/chat')).j.messages.length === 1, 'chat');
     ok((await user('GET', '/api/users')).s === 200, 'elenco utenti');
     ok((await user('GET', '/api/push/config')).s === 200, 'configurazione notifiche');
