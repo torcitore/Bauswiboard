@@ -302,8 +302,16 @@ window.addEventListener('resize', syncViewport);
 
 // ---------- Novità: finestra mostrata una volta sola dopo un aggiornamento ----------
 // Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (id crescente: la data, poi '.2', '.3'… max 9 al giorno).
+// Con `admin: true` la voce la vedono solo gli admin.
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
+  {
+    id: '2026-12-12.3',
+    admin: true, // solo per gli admin
+    items: [
+      ['🤖', 'Pareri di Claude sulle proposte', 'Quando qualcuno scrive una proposta, entro 5 minuti Claude ne scrive un parere (solo voi admin lo vedete) e vi arriva una notifica. Dalla scheda della proposta puoi toccare “Approva”, con una nota se vuoi: Claude prepara la funzione su un ramo a parte. Non va online da sola: per pubblicarla si rivede in una sessione con Claude.'],
+    ],
+  },
   {
     id: '2026-12-12.2',
     items: [
@@ -342,7 +350,7 @@ function maybeShowNews() {
   const key = 'bauswi_news_' + state.user.id;
   let seen;
   try { seen = localStorage.getItem(key) || ''; localStorage.setItem(key, NEWS[0].id); } catch { return; } // senza localStorage non la mostro, per non ripeterla sempre
-  const fresh = NEWS.filter((n) => n.id > seen); // tutte le novità uscite dall'ultima volta che ha aperto l'app, mai solo l'ultima
+  const fresh = NEWS.filter((n) => n.id > seen && (!n.admin || state.user.is_admin)); // tutte le novità uscite dall'ultima volta che ha aperto l'app, mai solo l'ultima
   if (!fresh.length) return;
   const close = modal([
     h('h2', {}, '✨ Novità'),
