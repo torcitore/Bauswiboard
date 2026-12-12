@@ -10,11 +10,18 @@ Bacheca condivisa per amici/famiglia: eventi, raccolte fondi, ristoranti da prov
   chi è escluso non la vede affatto (utile per i regali a sorpresa) e non deve versare. Chi organizza non versa.
   Ognuno segna "Ho pagato"; anche chi organizza può segnarlo per gli altri e chiudere la raccolta.
 - **Sondaggi**: una domanda con 2–10 risposte, anche a scelta multipla e con scadenza, data e ora (o chiusura a mano). Tutti ricevono una notifica, si vede chi ha votato cosa e si può cambiare voto finché è aperto. In home c'è "Da votare". Chi non ha votato riceve un promemoria nelle 24 ore prima della scadenza (tra le 9 e le 21; non per sondaggi che durano meno di un giorno, né nelle prime 6 ore).
-- **Proposte**: tab dove chiunque scrive idee per l'app; gli altri le appoggiano con 👍. Solo gli admin ne cambiano lo stato (in valutazione, pianificata, fatta, scartata) e ricevono una notifica per ogni nuova proposta. Per leggerle da terminale: `node tools/proposte.js` (`--tutte` per anche quelle chiuse).
+- **Proposte**: sezione dove chiunque scrive idee per l'app; gli altri le appoggiano con 👍. Solo gli admin ne cambiano lo stato (in valutazione, pianificata, fatta, scartata) e ricevono una notifica per ogni nuova proposta. Per leggerle da terminale: `node tools/proposte.js` (`--tutte` per anche quelle chiuse).
 - **Promemoria quote**: chi non ha pagato riceve un avviso (2 giorni prima, il giorno prima, il giorno stesso e il giorno dopo la scadenza; senza scadenza dopo 3 giorni e poi ogni settimana, di giorno). Chi organizza può anche sollecitare a mano.
 - **Film & serie**: lista di consigli da guardare, da segnare come "Visto". Il cinema è un tipo di evento.
 
 Accesso con nome utente + password; gli utenti li crea l'amministratore dall'app.
+
+## Come si usa
+- **Barra in basso**: Home, Chat, **＋** (nuovo evento, sondaggio, raccolta fondi, ristorante, posto, ricetta, film o serie), Eventi, Sondaggi.
+- **Home**: riquadri per Raccolte fondi, Ristoranti, Posti, Ricette, Film & serie, Proposte e Altro, poi le cose da fare e le novità.
+  Proposte e idee "Altro" si aggiungono dal tasto in cima alla loro sezione.
+- **Profilo** (il cerchio con l'iniziale in alto a destra): tutte le impostazioni (password, aspetto, notifiche, uscita e, per gli admin, gestione utenti).
+- **Inserimento**: a tutto schermo sul telefono; il tasto in fondo si attiva quando i campi indispensabili sono compilati.
 
 Zero dipendenze npm: Node 22.13+ (usa `node:sqlite`), database SQLite in `data/`.
 
@@ -26,7 +33,7 @@ Zero dipendenze npm: Node 22.13+ (usa `node:sqlite`), database SQLite in `data/`
 Il compose avvia due container: `bauswi` (l'app, non esposta) e `bauswi-caddy`, che sta davanti e fa HTTPS
 con certificato Let's Encrypt automatico. Dominio e porte sono nel `Caddyfile` (porta 80 per la verifica del
 certificato, 9443 per il sito): il router deve girarle entrambe al Raspberry.
-Entra come `admin`, cambia la password da "Il mio account" e crea gli utenti dalla scheda ⚙️ Utenti:
+Entra come `admin`, cambia la password dal profilo e crea gli utenti da "⚙️ Gestione utenti" (sempre nel profilo):
 la password generata viene mostrata una sola volta.
 
 ## Variabili (dell'app)
@@ -34,14 +41,14 @@ la password generata viene mostrata una sola volta.
 - `ADMIN_PASSWORD` password iniziale dell'admin (altrimenti generata)
 
 ## Notifiche push
-Ognuno le attiva dal proprio account (🔔 Notifiche → "Attiva su questo dispositivo"): nuovi contenuti, promemoria
+Ognuno le attiva dal proprio profilo (🔔 Notifiche → "Attiva su questo dispositivo"): nuovi contenuti, promemoria
 (24 h e 2 h prima degli eventi, per chi ha detto "ci sono"/"forse"; quote da pagare; sondaggi da votare), commenti, riepilogo della domenica sera e,
 i messaggi della chat (tutte disattivabili una per una). Su iPhone vanno attivate dopo "Aggiungi alla schermata Home".
 Sono Web Push con chiavi VAPID generate al primo avvio in `data/vapid.json` (non perderle, o i dispositivi vanno ri-iscritti).
 Per provare senza inviare: `PUSH_DRY_RUN=1`.
 
 ## Chat
-Tab 💬 Chat: solo messaggi, restano gli ultimi 1000. Tenendo premuto un messaggio (o tasto destro) si può trasformarlo
+💬 Chat (nella barra in basso), con un aspetto stile WhatsApp: solo messaggi, restano gli ultimi 1000. Tenendo premuto un messaggio (o tasto destro) si può trasformarlo
 in evento: il messaggio poi mostra il link alla scheda creata.
 
 ## Backup

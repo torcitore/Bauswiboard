@@ -50,6 +50,10 @@ const TYPES = {
     like: 'Mi piace', fields: ['date', 'url', 'notes'],
   },
 };
+// Barra in basso: Home, Chat, ＋ al centro, Eventi e Sondaggi. Tutte le altre sezioni sono riquadri in home.
+const BAR_TYPES = ['evento', 'sondaggio'];
+const PLUS_TYPES = ['evento', 'sondaggio', 'colletta', 'ristorante', 'posto', 'ricetta', 'film_serie']; // cosa si aggiunge dal ＋ (il resto dalla sua sezione)
+const HOME_TYPES = Object.keys(TYPES).filter((k) => !BAR_TYPES.includes(k));
 const kindIcon = (k) => (KINDS.find(([n]) => n === k) || [0, '🎉'])[1];
 const iconOf = (it) => (it.type === 'evento' ? kindIcon(it.extra.kind) : TYPES[it.type].icon);
 const labelOf = (it) => (it.type === 'evento' && it.extra.kind && it.extra.kind !== 'Altro' ? it.extra.kind : TYPES[it.type].one);
@@ -317,6 +321,14 @@ window.addEventListener('resize', syncViewport);
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
   {
+    id: '2026-12-12.6',
+    items: [
+      ['🧭', 'Barra in basso', 'Home, Chat, un ＋ per aggiungere, Eventi e Sondaggi: tutto a portata di pollice. Le altre sezioni sono riquadri in Home.'],
+      ['👤', 'Impostazioni nel profilo', 'Tocca il cerchio con la tua iniziale in alto a destra: password, aspetto, notifiche e uscita sono lì.'],
+      ['💬', 'Chat e inserimenti rinnovati', 'La chat ha un aspetto più familiare, stile WhatsApp. Aggiungere qualcosa è più guidato: campi grandi e un solo tasto in basso.'],
+    ],
+  },
+  {
     id: '2026-12-12.5',
     items: [
       ['🧭', 'Eventi da organizzare', 'Hai un’idea ma non ancora una data? Crea un evento e spunta “Da organizzare”: gli altri dicono se ci stanno, poi chi l’ha creato apre un sondaggio su giorno e ora e sceglie la data con un tocco.'],
@@ -443,30 +455,39 @@ function loginView() {
     h('div', { class: 'login-card' }, form));
 }
 
+function bottomNav() {
+  const route = state.route;
+  const unread = state.chatLast > chatSeen() && route !== 'chat';
+  const link = (k, icon, label) => {
+    // le sezioni che si aprono dai riquadri fanno parte della Home
+    const on = k === route || (k === 'home' && HOME_TYPES.includes(route));
+    return h('a', { href: `#/${k}`, class: on ? 'active' : '', 'aria-current': k === route ? 'page' : false },
+      h('span', { class: 'nav-ic', 'aria-hidden': 'true' }, icon, k === 'chat' && unread ? h('span', { class: 'dot', title: 'Nuovi messaggi' }) : null),
+      h('span', {}, label));
+  };
+  return h('nav', { class: 'bottom', 'aria-label': 'Menu principale' },
+    h('div', { class: 'bottom-inner' },
+      link('home', '🏠', 'Home'),
+      link('chat', '💬', 'Chat'),
+      h('button', { class: 'plus', type: 'button', 'aria-label': 'Aggiungi', title: 'Aggiungi', onclick: createMenu }, h('span', {}, '＋')),
+      BAR_TYPES.map((k) => link(k, TYPES[k].icon, TYPES[k].label))));
+}
+
 function shell() {
   const route = state.route;
-  const seen = chatSeen();
-  const tabs = [['home', '🏠 Home'], ['chat', ['💬 Chat', state.chatLast > seen && route !== 'chat' ? h('span', { class: 'dot', title: 'Nuovi messaggi' }) : null]], ...Object.entries(TYPES).map(([k, t]) => [k, `${t.icon} ${t.label}`])];
-  if (state.user.is_admin) tabs.push(['admin', '⚙️ Utenti']);
-  const nav = h('nav', { class: 'tabs' }, tabs.map(([k, label]) =>
-    h('a', { href: `#/${k}`, class: k === route ? 'active' : '', 'aria-current': k === route ? 'page' : false }, label)));
   const header = h('header', { class: 'top' },
     h('div', { class: 'top-inner' },
       h('a', { class: 'logo', href: '#/home' }, 'Bauswi'),
       h('div', { class: 'who' },
         h('span', { class: 'muted' }, state.user.display_name),
-        h('button', { class: 'avatar', title: 'Il mio account', 'aria-label': 'Il mio account', onclick: accountModal }, initial(state.user)))),
-    nav);
+        h('button', { class: 'avatar', title: 'Profilo e impostazioni', 'aria-label': 'Profilo e impostazioni', onclick: accountModal }, initial(state.user)))));
   let main;
   if (route === 'chat') main = chatView();
   else if (route === 'admin' && state.user.is_admin) main = adminView();
   else if (TYPES[route]) main = listView(route);
   else main = homeView();
   const wrap = h('div', { class: route === 'chat' ? 'chat-shell' : false }, header, h('main', { class: route === 'chat' ? 'chat-main' : false }, main));
-  if (TYPES[route]) wrap.append(h('button', { class: 'btn fab', onclick: () => itemModal(route) }, `＋ ${TYPES[route].one}`));
-  else if (route !== 'chat' && !(route === 'admin' && state.user.is_admin)) {
-    wrap.append(h('button', { class: 'btn fab fab-round', 'aria-label': 'Aggiungi', title: 'Aggiungi', onclick: createMenu }, '＋'));
-  }
+  wrap.append(bottomNav());
   return wrap;
 }
 
@@ -518,7 +539,7 @@ function chatView() {
       prevUser = m.user_id;
     }
     if (!nodes.length) nodes.push(h('div', { class: 'empty' }, 'Ancora nessun messaggio. Scrivi il primo! 👋'));
-    list.replaceChildren(more, ...nodes);
+    list.replaceChildren(more, h('p', { class: 'chat-hint' }, 'Tieni premuto un messaggio per trasformarlo in evento. Restano gli ultimi 1000.'), ...nodes);
     more.classList.toggle('hidden', !hasMore);
     if (C.msgs.length) markChatSeen(C.msgs[C.msgs.length - 1].id);
     if (stick) toBottom();
@@ -526,7 +547,11 @@ function chatView() {
 
   function msgNode(m, first) {
     const mine = m.user_id === state.user.id;
-    const bubble = h('div', { class: 'bubble', tabindex: '0', title: 'Tieni premuto per le opzioni' }, linkify(m.body));
+    // come su WhatsApp: nome e ora stanno dentro il fumetto
+    const bubble = h('div', { class: 'bubble', tabindex: '0', title: 'Tieni premuto per le opzioni' },
+      !mine && first ? h('span', { class: 'msg-name' }, m.author) : null,
+      linkify(m.body),
+      h('span', { class: 'msg-time' }, msgTime(m).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })));
     let timer = null, sx = 0, sy = 0;
     const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
     bubble.addEventListener('pointerdown', (e) => {
@@ -539,10 +564,8 @@ function chatView() {
     bubble.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); msgMenu(m); });
     bubble.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === bubble) { e.preventDefault(); msgMenu(m); } });
     return h('div', { class: 'msg ' + (mine ? 'mine' : 'other') + (first ? ' first' : '') },
-      !mine && first ? h('div', { class: 'msg-name' }, m.author) : null,
       bubble,
-      m.item_id && m.item_title ? h('a', { class: 'msg-link', href: `#/${m.item_type}` }, `${TYPES[m.item_type]?.icon || '📌'} ${m.item_title}`) : null,
-      h('div', { class: 'msg-time' }, msgTime(m).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })));
+      m.item_id && m.item_title ? h('a', { class: 'msg-link', href: `#/${m.item_type}` }, `${TYPES[m.item_type]?.icon || '📌'} ${m.item_title}`) : null);
   }
 
   async function load(opts = {}) {
@@ -614,10 +637,7 @@ function chatView() {
     load({ full: ticks % 5 === 0, quiet: true });
   }, 3000);
 
-  const wrap = h('div', { class: 'chat' },
-    h('div', { class: 'page-head' }, h('h1', {}, '💬 Chat')),
-    h('p', { class: 'muted chat-hint' }, 'Tieni premuto un messaggio per trasformarlo in evento. Restano gli ultimi 1000.'),
-    list, form);
+  const wrap = h('div', { class: 'chat' }, list, form);
   if (C.msgs.length) draw(true);
   load({ full: true }).then(() => { if (!coarse && !C.draft) input.focus({ preventScroll: true }); });
   setTimeout(fit, 0);
@@ -661,15 +681,15 @@ function msgMenu(m) {
 }
 const clipText = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
 
-// ---------- Menu "Aggiungi" (tasto ＋ della home) ----------
+// ---------- Menu "Aggiungi" (tasto ＋ della barra in basso) ----------
 function createMenu() {
   if (document.querySelector('.overlay')) return;
   const close = modal([
     h('h2', {}, 'Cosa vuoi aggiungere?'),
     h('div', { class: 'sheet' }, [
-      ...Object.entries(TYPES).map(([k, t]) => h('button', {
+      ...PLUS_TYPES.map((k) => h('button', {
         class: 'btn soft', type: 'button', onclick: () => { close(); itemModal(k); },
-      }, `${t.icon} ${t.one}`, h('small', { class: 'sheet-hint' }, t.hint))),
+      }, `${TYPES[k].icon} ${TYPES[k].one}`, h('small', { class: 'sheet-hint' }, TYPES[k].hint))),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => close() }, 'Annulla'),
     ]),
   ]);
@@ -719,6 +739,9 @@ function homeView() {
   const frag = h('div', {});
   const first = state.user.display_name.split(' ')[0];
   frag.append(h('h1', {}, `Ciao ${first}! 👋`));
+  frag.append(h('nav', { class: 'tiles', 'aria-label': 'Sezioni' }, HOME_TYPES.map((k) => h('a', { class: 'tile', href: `#/${k}` },
+    h('span', { class: 'tile-ic', 'aria-hidden': 'true' }, TYPES[k].icon),
+    h('span', {}, TYPES[k].label)))));
   const due = toPay();
   if (due.length) {
     frag.append(h('h2', { class: 'section' }, '💰 Da pagare'));
@@ -748,7 +771,8 @@ function homeView() {
 // ---------- Liste ----------
 function listView(type) {
   const T = TYPES[type];
-  const f = state.filter[type] || (T.dated ? 'next' : T.defaultFilter || 'all');
+  const inPlus = PLUS_TYPES.includes(type);
+  const f = state.filter[type] ||(T.dated ? 'next' : T.defaultFilter || 'all');
   const setF = (v) => { state.filter[type] = v; render(); };
   const chips = T.dated
     ? [['next', 'Prossimi'], ['past', 'Passati'], ['all', 'Tutti']]
@@ -780,11 +804,12 @@ function listView(type) {
     if (q) items = items.filter((i) => [i.title, i.notes, i.place, i.author, ...Object.values(i.extra)].join(' ').toLowerCase().includes(q));
     listBox.replaceChildren(items.length
       ? h('div', { class: 'list' }, items.map(card))
-      : h('div', { class: 'empty' }, q ? 'Nessun risultato.' : `Ancora nulla qui. Premi “＋ ${T.one}” per aggiungere!`));
+      : h('div', { class: 'empty' }, q ? 'Nessun risultato.' : `Ancora nulla qui. Premi ${inPlus ? 'il ＋ in basso' : `“＋ ${T.one}”`} per aggiungere!`));
   };
   renderList();
   return h('div', {},
-    h('div', { class: 'page-head' }, h('h1', {}, `${T.icon} ${T.label}`)),
+    h('div', { class: 'page-head' }, h('h1', {}, `${T.icon} ${T.label}`),
+      inPlus ? null : h('button', { class: 'btn small', type: 'button', onclick: () => itemModal(type) }, `＋ ${T.one}`)),
     h('div', { class: 'filters' }, search, kindSel, chips.map(([k, l]) => h('button', { class: 'chip' + (f === k ? ' on' : ''), onclick: () => setF(k) }, l))),
     listBox);
 }
@@ -1038,8 +1063,8 @@ function commentsBox(it) {
 }
 
 // ---------- Modali ----------
-function modal(content) {
-  const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) close(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, content));
+function modal(content, kind) {
+  const overlay = h('div', { class: 'overlay' + (kind ? ` ${kind}-overlay` : ''), onmousedown: (e) => { if (e.target === overlay) close(); } }, h('div', { class: 'modal' + (kind ? ` ${kind}` : ''), role: 'dialog', 'aria-modal': 'true' }, content));
   const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
@@ -1071,7 +1096,7 @@ function itemModal(type, existing, prefill) {
       step: F.step || false, min: F.min || false, inputmode: F.input === 'number' ? 'decimal' : false,
     });
     inputs[key] = el;
-    rows.push([key, h('div', {}, h('label', { for: 'f-' + key }, F.label), el, F.list ? h('datalist', { id: 'dl-' + key }, F.list.map((o) => h('option', { value: o }))) : null)]);
+    rows.push([key, h('div', { class: key === 'title' || key === 'quota' ? `big big-${key}` : false }, h('label', { for: 'f-' + key }, F.label), el, F.list ? h('datalist', { id: 'dl-' + key }, F.list.map((o) => h('option', { value: o }))) : null)]);
   }
   const body = [];
   // evento: prima di tutto si sceglie di che tipo è (cinema, cena, festa…)
@@ -1152,8 +1177,27 @@ function itemModal(type, existing, prefill) {
     doneBox = h('input', { type: 'checkbox', id: 'f-done', checked: !!existing?.done });
     body.push(h('label', { class: 'check', for: 'f-done' }, doneBox, `Già ${T.doneLabel.toLowerCase()}`));
   }
-  const save = h('button', { class: 'btn', type: 'submit' }, existing ? 'Salva' : 'Aggiungi');
-  let close;
+  const save = h('button', { class: 'btn block', type: 'submit' }, existing ? 'Salva' : 'Aggiungi');
+  let close, saving = false;
+  // il tasto in basso si accende quando i campi indispensabili sono compilati
+  const ready = () => { save.disabled = saving || !inputs.title.value.trim() || (!!inputs.quota && !inputs.quota.value); };
+  // raccolta fondi: scegliendo l'evento il titolo si compila da solo (se non l'hai scritto tu)
+  if (inputs.event_id) {
+    let auto = '';
+    inputs.event_id.addEventListener('change', () => {
+      if (inputs.title.value && inputs.title.value !== auto) return;
+      auto = state.items.find((i) => String(i.id) === inputs.event_id.value)?.title || '';
+      inputs.title.value = auto;
+      ready();
+    });
+  }
+  const remove = existing ? h('button', {
+    class: 'btn danger entry-delete', type: 'button',
+    onclick: async () => {
+      if (!confirm(`Eliminare “${existing.title}”?`)) return;
+      try { await api('DELETE', `/api/items/${existing.id}`); close(); toast('Eliminato'); await refresh(); } catch (ex) { toast(ex.message); }
+    },
+  }, '🗑 Elimina') : null;
   const form = h('form', {
     onsubmit: async (e) => {
       e.preventDefault();
@@ -1173,28 +1217,25 @@ function itemModal(type, existing, prefill) {
         const boxes = [...exclBox.querySelectorAll('input[data-uid]')];
         if (boxes.length) payload.excluded = boxes.filter((b) => b.checked).map((b) => Number(b.dataset.uid));
       }
-      save.disabled = true; err.classList.add('hidden');
+      saving = true; save.disabled = true; err.classList.add('hidden');
       try {
         if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);
         close();
         toast(existing ? 'Salvato ✓' : prefill?.messageId ? 'Creato dal messaggio ✓' : 'Aggiunto ✓');
         if (!existing && !prefill?.messageId && !eventId && state.route !== type) location.hash = `#/${type}`; // il sondaggio sulla data si vede già nell'evento
         await refresh();
-      } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); save.disabled = false; }
+      } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); saving = false; ready(); }
     },
-  }, ...body, err,
-  h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => close() }, 'Annulla'), save));
-  const parts = [h('h2', {}, `${T.icon} ${existing ? 'Modifica' : 'Nuovo'}: ${T.one.toLowerCase()}`), form];
-  if (existing) {
-    parts.push(h('div', { class: 'modal-actions' }, h('button', {
-      class: 'btn danger', type: 'button',
-      onclick: async () => {
-        if (!confirm(`Eliminare “${existing.title}”?`)) return;
-        try { await api('DELETE', `/api/items/${existing.id}`); close(); toast('Eliminato'); await refresh(); } catch (ex) { toast(ex.message); }
-      },
-    }, '🗑 Elimina')));
-  }
-  close = modal(parts);
+  }, ...body, remove,
+  h('div', { class: 'entry-foot' }, err, save)); // errore e tasto restano sempre in vista, in fondo
+  form.addEventListener('input', ready);
+  ready();
+  close = modal([
+    h('div', { class: 'entry-head' },
+      h('button', { class: 'menu-btn', type: 'button', 'aria-label': 'Annulla', title: 'Annulla', onclick: () => close() }, '✕'),
+      h('h2', {}, `${T.icon} ${existing ? 'Modifica' : 'Nuovo'}: ${T.one.toLowerCase()}`)),
+    form,
+  ], 'entry');
 }
 
 function accountModal() {
@@ -1214,6 +1255,7 @@ function accountModal() {
   h('div', { class: 'modal-actions' }, h('button', { class: 'btn', type: 'submit' }, 'Cambia password')));
   close = modal([
     h('h2', {}, state.user.display_name), h('p', { class: 'muted' }, `@${state.user.username}${state.user.is_admin ? ' · amministratore' : ''}`),
+    state.user.is_admin ? h('button', { class: 'btn soft block', type: 'button', onclick: () => { close(); location.hash = '#/admin'; } }, '⚙️ Gestione utenti') : null,
     form,
     themeSection(),
     notifSection(),
