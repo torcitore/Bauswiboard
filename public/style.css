@@ -276,6 +276,8 @@ input[type=number]:focus { outline: 2px solid var(--accent); outline-offset: 1px
 .poll-opt.win .poll-btn { border-color: var(--ok); }
 .poll-opt.win .poll-bar { background: var(--ok-bg); }
 .poll-who { font-size: .82rem; color: var(--muted); margin: 3px 4px 0; }
+.poll-pick { margin: 4px 0 0; }
+.date-poll { margin-top: 10px; }
 .poll-edit { display: grid; gap: 8px; margin-bottom: 8px; }
 .poll-edit-row { display: flex; gap: 6px; align-items: center; }
 .poll-edit-row input { flex: 1; }

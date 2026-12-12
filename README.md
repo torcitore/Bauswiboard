@@ -3,6 +3,9 @@
 Bacheca condivisa per amici/famiglia: eventi, raccolte fondi, ristoranti da provare, posti, ricette, film e serie, idee varie.
 
 - **Eventi**: alla creazione si sceglie di che tipo sono (cinema, pranzo, cena, aperitivo, festa, gita, sport…) e si può filtrare per tipo.
+- **Da organizzare**: un evento si può creare senza data spuntando "Da organizzare". Gli altri dicono se ci stanno (non serve un numero minimo di sì) e in home compare nello spazio "Da organizzare".
+  Quando vuole, chi l'ha creato (o un admin) apre un sondaggio collegato con 2–10 proposte di giorno e ora (si può votarne più di una), poi sceglie quella buona con un tocco, anche in caso di pareggio:
+  la data finisce nell'evento, il sondaggio si chiude e l'evento torna tra i prossimi appuntamenti.
 - **Raccolte fondi**: si indica la quota a testa (anche collegandola a un evento) e si possono **escludere** delle persone:
   chi è escluso non la vede affatto (utile per i regali a sorpresa) e non deve versare. Chi organizza non versa.
   Ognuno segna "Ho pagato"; anche chi organizza può segnarlo per gli altri e chiudere la raccolta.

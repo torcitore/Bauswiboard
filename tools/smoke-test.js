@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const ROOT = path.join(__dirname, '..');
 let failures = 0;
 const ok = (c, m) => { if (!c) { failures++; console.log('FAIL ' + m); } else if (process.env.VERBOSE) console.log('ok   ' + m); };
@@ -21,6 +22,10 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
 (async () => {
   const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bauswi-smoke-'));
+  // parte da una tabella dei sondaggi "vecchia" (senza data e ora), per provare anche l'aggiornamento del database
+  const old = new DatabaseSync(path.join(dir, 'bauswi.db'));
+  old.exec('CREATE TABLE poll_options (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, text TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0)');
+  old.close();
   const srv = spawn(process.execPath, ['server.js'], {
     cwd: ROOT, env: { ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_PASSWORD: 'smoke-test-password', PUSH_DRY_RUN: '1', BOT_TOKEN: '' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -63,6 +68,26 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
     const dated = { type: 'sondaggio', title: 'Con scadenza', options: ['A', 'B'], date: day };
     ok((await user('POST', '/api/items', dated)).s === 400, 'un sondaggio con data chiede anche l\'ora');
     ok((await user('POST', '/api/items', { ...dated, time: '18:00' })).s === 201, 'sondaggio con data e ora');
+    const plan = await user('POST', '/api/items', { type: 'evento', title: 'Da fare', date: day, extra: { da_org: '1' } });
+    const find = async (id) => (await user('GET', '/api/items')).j.items.find((i) => i.id === id);
+    ok(plan.s === 201 && (await find(plan.j.id)).date === '', 'evento da organizzare, senza data');
+    const when = { type: 'sondaggio', title: 'Quando', extra: { event_id: String(plan.j.id) }, options: [{ date: day, time: '20:00' }, { date: '2099-01-02' }] };
+    const dp = await user('POST', '/api/items', when);
+    ok(dp.s === 201, `sondaggio sulla data (${dp.s} ${dp.j.error || ''})`);
+    ok((await user('POST', '/api/items', when)).s === 400, 'un solo sondaggio aperto sulla data');
+    ok((await user('PUT', `/api/items/${dp.j.id}`, { title: 'Quando?', extra: {} })).s === 200, 'modifica del sondaggio sulla data');
+    const p1 = await find(dp.j.id);
+    ok(p1.extra.event_id === String(plan.j.id) && p1.poll.multi, 'il collegamento resta, a scelta multipla');
+    ok((await user('PUT', `/api/items/${dp.j.id}/vote`, { option_ids: p1.poll.options.map((o) => o.id) })).s === 200, 'voto a più date');
+    ok((await user('PUT', `/api/items/${dp.j.id}/choose`, { option_id: p1.poll.options[0].id })).s === 200, 'scelta della data');
+    const ev = await find(plan.j.id);
+    ok(ev.date === day && ev.time === '20:00' && !ev.extra.da_org && (await find(dp.j.id)).poll.closed, 'data nell\'evento e sondaggio chiuso');
+    const other = await admin('POST', '/api/items', { type: 'evento', title: 'Di admin', extra: { da_org: '1' } });
+    ok((await user('POST', '/api/items', { ...when, extra: { event_id: String(other.j.id) } })).s === 403, 'le date le propone solo chi organizza');
+    const dp2 = await admin('POST', '/api/items', { ...when, extra: { event_id: String(other.j.id) } });
+    const opt = (await find(dp2.j.id)).poll.options[0].id;
+    ok((await user('PUT', `/api/items/${dp2.j.id}/choose`, { option_id: opt })).s === 403, 'la data la sceglie solo chi organizza');
+    ok((await admin('DELETE', `/api/items/${other.j.id}`)).s === 200 && !(await find(dp2.j.id)).extra.event_id, 'evento eliminato: sondaggio scollegato');
     ok((await user('POST', '/api/chat', { body: 'ciao' })).s === 201 && (await user('GET', '/api/chat')).j.messages.length === 1, 'chat');
     ok((await user('GET', '/api/users')).s === 200, 'elenco utenti');
     ok((await user('GET', '/api/push/config')).s === 200, 'configurazione notifiche');

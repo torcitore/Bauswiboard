@@ -82,6 +82,17 @@ const RSVP = [
   ['maybe', '🤔 Forse'],
   ['no', '❌ Non posso'],
 ];
+const RSVP_PLAN = [ // eventi da organizzare: la data ancora non c'è
+  ['going', '✋ Ci sto'],
+  ['maybe', '🤔 Forse'],
+  ['no', '❌ Non ci sto'],
+];
+const eventOf = (it) => (it.extra.event_id ? state.items.find((i) => i.type === 'evento' && String(i.id) === it.extra.event_id) : null);
+// il sondaggio sulla data di un evento: quello aperto, altrimenti il più recente
+function datePollOf(ev) {
+  const polls = state.items.filter((i) => i.type === 'sondaggio' && i.extra.event_id === String(ev.id));
+  return polls.find((p) => !p.poll.closed) || polls[0];
+}
 
 const state = { expanded: new Set(), user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
 const app = document.getElementById('app');
@@ -305,6 +316,12 @@ window.addEventListener('resize', syncViewport);
 // Con `admin: true` la voce la vedono solo gli admin.
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
+  {
+    id: '2026-12-12.5',
+    items: [
+      ['🧭', 'Eventi da organizzare', 'Hai un’idea ma non ancora una data? Crea un evento e spunta “Da organizzare”: gli altri dicono se ci stanno, poi chi l’ha creato apre un sondaggio su giorno e ora e sceglie la data con un tocco.'],
+    ],
+  },
   {
     id: '2026-12-12.4',
     items: [
@@ -712,11 +729,16 @@ function homeView() {
     frag.append(h('h2', { class: 'section' }, '🗳 Da votare'));
     frag.append(h('div', { class: 'list compact' }, vote.map((i) => compactRow(i, 'v'))));
   }
+  const plan = state.items.filter((i) => i.type === 'evento' && i.extra.da_org);
+  if (plan.length) {
+    frag.append(h('h2', { class: 'section' }, '🧭 Da organizzare'));
+    frag.append(h('div', { class: 'list compact' }, plan.map((i) => compactRow(i, 'o'))));
+  }
   const up = upcoming().slice(0, 6);
   frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
   frag.append(up.length ? h('div', { class: 'list compact' }, up.map((i) => compactRow(i, 'u'))) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
 
-  const shown = new Set([...up, ...due, ...vote].map((i) => i.id));
+  const shown = new Set([...up, ...due, ...vote, ...plan].map((i) => i.id));
   const recent = state.items.filter((i) => !shown.has(i.id) && i.type !== 'proposta').slice(0, 8); // senza ripetere quelli già sopra
   frag.append(h('h2', { class: 'section' }, '🆕 Ultime novità'));
   frag.append(recent.length ? h('div', { class: 'list compact' }, recent.map((i) => compactRow(i, 'r'))) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
@@ -827,6 +849,13 @@ function pollBox(it) {
     try { await api('PUT', `/api/items/${it.id}/vote`, { option_ids: [...sel] }); await refresh(); } catch (e) { toast(e.message); refresh(); }
   };
   const box = h('div', { class: 'poll' }, h('p', { class: 'muted poll-note' }, P.closed ? '🔒 Sondaggio chiuso' : P.multi ? 'Puoi scegliere più risposte' : 'Scegli una risposta'));
+  // sondaggio sulla data: chi organizza l'evento (o un admin) sceglie quella buona
+  const ev = eventOf(it);
+  const canPick = !!ev?.extra.da_org && (me.is_admin || me.id === ev.user_id);
+  const pick = async (o) => {
+    if (!confirm(`Fissare “${ev.title}” per ${fmtDate(o.date, o.time)}?`)) return;
+    try { await api('PUT', `/api/items/${it.id}/choose`, { option_id: o.id }); toast('Data fissata ✓'); await refresh(); } catch (e) { toast(e.message); refresh(); }
+  };
   for (const o of P.options) {
     const n = o.votes.length, on = mine.has(o.id);
     const bar = h('span', { class: 'poll-bar', 'aria-hidden': 'true' });
@@ -837,7 +866,8 @@ function pollBox(it) {
         h('span', { class: 'poll-mark', 'aria-hidden': 'true' }, P.multi ? (on ? '☑' : '☐') : (on ? '◉' : '○')),
         h('span', { class: 'poll-text' }, o.text),
         h('span', { class: 'poll-n' }, n ? String(n) : '')),
-      n ? h('div', { class: 'poll-who' }, o.votes.map((v) => v.name).join(', ')) : null));
+      n ? h('div', { class: 'poll-who' }, o.votes.map((v) => v.name).join(', ')) : null,
+      canPick && o.date >= today() ? h('button', { class: 'chip small poll-pick', type: 'button', onclick: () => pick(o) }, '📌 Scegli questa data') : null));
   }
   box.append(h('p', { class: 'muted poll-note' }, total ? `${total} ${total === 1 ? 'persona ha votato' : 'persone hanno votato'}` : 'Nessun voto ancora'));
   return box;
@@ -893,10 +923,12 @@ function card(it, opts = {}) {
   if (it.extra.cucina) meta.push(h('span', {}, '🍴 ' + it.extra.cucina));
   if (it.extra.tipo) meta.push(h('span', {}, '🎞 ' + it.extra.tipo));
   if (it.extra.piattaforma) meta.push(h('span', {}, '📺 ' + it.extra.piattaforma));
-  const linked = T.fund && it.extra.event_id ? state.items.find((i) => i.type === 'evento' && String(i.id) === it.extra.event_id) : null;
+  const linked = T.fund || T.poll ? eventOf(it) : null;
+  const planning = it.type === 'evento' && !!it.extra.da_org;
+  const datePoll = planning ? datePollOf(it) : null;
   if (linked) meta.push(h('span', {}, `${iconOf(linked)} ${linked.title}${linked.date ? ' · ' + fmtDate(linked.date) : ''}`));
   const link = safeUrl(it.url);
-  const badges = [it.extra.stato ? h('span', { class: 'badge' }, it.extra.stato) : null, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null, it.poll?.closed && !it.done ? h('span', { class: 'badge' }, 'Chiuso') : null];
+  const badges = [planning ? h('span', { class: 'badge' }, 'Da organizzare') : null, it.extra.stato ? h('span', { class: 'badge' }, it.extra.stato) : null, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null, it.poll?.closed && !it.done ? h('span', { class: 'badge' }, 'Chiuso') : null];
 
   const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
     h('div', { class: 'card-head' },
@@ -908,6 +940,10 @@ function card(it, opts = {}) {
     T.fund && it.fund ? fundBox(it) : null,
     T.poll && it.poll ? pollBox(it) : null,
     it.notes ? h('p', { class: 'notes' }, it.notes) : null,
+    datePoll ? h('div', { class: 'date-poll' },
+      h('b', {}, '🗳 Quando? Vota giorno e ora' + (datePoll.date && !datePoll.poll.closed ? ' · chiude ' + fmtDate(datePoll.date, datePoll.time) : '')),
+      pollBox(datePoll)) : null,
+    planning && !datePoll ? h('p', { class: 'muted poll-note date-poll' }, canEdit ? 'Quando hai visto chi ci sta, tocca “Proponi le date”.' : 'Di’ se ci stai: poi chi organizza aprirà un sondaggio sulla data.') : null,
     it.review && !it.done ? reviewBox(it) : null,
     it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
     it.extra.procedimento ? h('div', { class: 'extra' }, h('b', {}, 'Procedimento'), h('div', {}, it.extra.procedimento)) : null,
@@ -920,7 +956,7 @@ function card(it, opts = {}) {
     try { await api('PUT', `/api/items/${it.id}/reaction`, { value: mine && mine.value === value ? null : value }); await refresh(); } catch (e) { toast(e.message); }
   };
   if (rsvp) {
-    for (const [v, label] of RSVP) {
+    for (const [v, label] of planning ? RSVP_PLAN : RSVP) {
       const n = it.reactions.filter((r) => r.value === v).length;
       const on = it.reactions.some((r) => r.user_id === me.id && r.value === v);
       actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react(v), 'aria-pressed': on }, n ? `${label} · ${n}` : label));
@@ -941,6 +977,12 @@ function card(it, opts = {}) {
     class: 'chip' + (open ? ' on' : ''),
     onclick: () => { open ? state.openComments.delete(it.id) : state.openComments.add(it.id); render(); },
   }, `💬 ${it.comment_count || 'Commenta'}`));
+  if (planning && canEdit && (!datePoll || datePoll.poll.closed)) {
+    actions.append(h('button', {
+      class: 'chip', type: 'button', title: 'Apri un sondaggio su giorno e ora',
+      onclick: () => itemModal('sondaggio', null, { values: { title: clipText('Quando: ' + it.title, 120), extra: { event_id: String(it.id) } } }),
+    }, datePoll ? '🗳 Proponi altre date' : '🗳 Proponi le date'));
+  }
   if (it.type === 'evento') {
     actions.append(h('button', {
       class: 'chip', type: 'button', title: 'Quanto si deve dare a testa',
@@ -958,7 +1000,7 @@ function card(it, opts = {}) {
 
   const names = (v) => it.reactions.filter((r) => r.value === v).map((r) => r.name);
   if (rsvp) {
-    const lines = [['going', 'Ci sono'], ['maybe', 'Forse'], ['no', 'Non possono']].map(([v, l]) => names(v).length ? `${l}: ${names(v).join(', ')}` : null).filter(Boolean);
+    const lines = [['going', planning ? 'Ci stanno' : 'Ci sono'], ['maybe', 'Forse'], ['no', planning ? 'Non ci stanno' : 'Non possono']].map(([v, l]) => names(v).length ? `${l}: ${names(v).join(', ')}` : null).filter(Boolean);
     if (lines.length) el.append(h('div', { class: 'people' }, lines.join(' — ')));
   } else if (names('like').length) {
     el.append(h('div', { class: 'people' }, names('like').join(', ')));
@@ -1046,34 +1088,49 @@ function itemModal(type, existing, prefill) {
     body.push(h('div', {}, h('label', {}, 'Che tipo di evento è?'), kb));
     setTimeout(paint, 0);
   }
+  let whenRow = null;
   for (let i = 0; i < rows.length; i++) {
     const [k, node] = rows[i];
-    if (k === 'date' && rows[i + 1]?.[0] === 'time') { body.push(h('div', { class: 'row' }, node, rows[i + 1][1])); i++; } else body.push(node);
+    if (k === 'date' && rows[i + 1]?.[0] === 'time') { whenRow = h('div', { class: 'row' }, node, rows[i + 1][1]); body.push(whenRow); i++; } else body.push(node);
   }
-  // sondaggio: le risposte (da 2 a 10) e se se ne può scegliere più di una
+  // evento "da organizzare": niente data e ora, si decidono poi con un sondaggio
+  let planBox = null;
+  if (type === 'evento') {
+    planBox = h('input', { type: 'checkbox', id: 'f-da-org', checked: !!existing?.extra?.da_org });
+    const note = h('p', { class: 'muted excl-note' }, 'Gli altri dicono se ci stanno, poi apri un sondaggio per scegliere giorno e ora.');
+    const sync = () => { whenRow.classList.toggle('hidden', planBox.checked); note.classList.toggle('hidden', !planBox.checked); };
+    planBox.addEventListener('change', sync);
+    sync();
+    body.splice(body.indexOf(whenRow), 0, h('div', {}, h('label', { class: 'check', for: 'f-da-org' }, planBox, '🧭 Da organizzare (ancora senza data)'), note));
+  }
+  // sondaggio: le risposte (da 2 a 10) e se se ne può scegliere più di una; se è sulla data di un evento, le risposte sono giorno e ora
   let pollOpts = null, multiBox = null;
+  const eventId = T.poll ? (existing || prefill?.values)?.extra?.event_id : null;
   if (T.poll) {
     pollOpts = [];
     const list = h('div', { class: 'poll-edit' });
-    const addBtn = h('button', { class: 'btn small soft', type: 'button' }, '＋ Aggiungi una risposta');
+    const addBtn = h('button', { class: 'btn small soft', type: 'button' }, eventId ? '＋ Aggiungi una data' : '＋ Aggiungi una risposta');
     const sync = () => {
       addBtn.classList.toggle('hidden', pollOpts.length >= 10);
       pollOpts.forEach((o) => o.rm.classList.toggle('hidden', pollOpts.length <= 2));
     };
-    const addOpt = (text = '', id = null) => {
-      const el = h('input', { type: 'text', maxlength: 100, placeholder: `Risposta ${pollOpts.length + 1}`, value: text, 'aria-label': 'Risposta' });
+    const addOpt = (o = {}) => {
+      const el = eventId
+        ? h('input', { type: 'date', value: o.date || '', min: existing ? false : today(), 'aria-label': 'Giorno' })
+        : h('input', { type: 'text', maxlength: 100, placeholder: `Risposta ${pollOpts.length + 1}`, value: o.text || '', 'aria-label': 'Risposta' });
+      const time = eventId ? h('input', { type: 'time', value: o.time || '', 'aria-label': 'Ora' }) : null;
       const rm = h('button', { class: 'menu-btn', type: 'button', 'aria-label': 'Togli questa risposta', onclick: () => { pollOpts.splice(pollOpts.findIndex((x) => x.el === el), 1); row.remove(); sync(); } }, '✕');
-      const row = h('div', { class: 'poll-edit-row' }, el, rm);
-      pollOpts.push({ id, el, rm });
+      const row = h('div', { class: 'poll-edit-row' }, el, time, rm);
+      pollOpts.push({ id: o.id || null, el, time, rm });
       list.append(row); sync();
       return el;
     };
     addBtn.onclick = () => addOpt().focus();
     const start = existing?.poll?.options || [];
-    if (start.length) start.forEach((o) => addOpt(o.text, o.id)); else { addOpt(); addOpt(); }
+    if (start.length) start.forEach(addOpt); else { addOpt(); addOpt(); }
     multiBox = h('input', { type: 'checkbox', id: 'f-multi', checked: existing ? !!existing.poll?.multi : false });
-    body.splice(1, 0, h('div', {}, h('label', {}, 'Risposte possibili'), list, addBtn,
-      h('label', { class: 'check', for: 'f-multi' }, multiBox, 'Si possono scegliere più risposte')));
+    body.splice(1, 0, h('div', {}, h('label', {}, eventId ? 'Giorni e orari possibili (l’ora è facoltativa)' : 'Risposte possibili'), list, addBtn,
+      eventId ? h('p', { class: 'muted excl-note' }, 'Ognuno può votarne più di una.') : h('label', { class: 'check', for: 'f-multi' }, multiBox, 'Si possono scegliere più risposte')));
   }
   // raccolta fondi: chi escludere (non la vedrà e non dovrà versare)
   let exclBox = null;
@@ -1106,7 +1163,12 @@ function itemModal(type, existing, prefill) {
         if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
       }
       if (T.kinds) payload.extra.kind = kind || 'Altro';
-      if (T.poll) { payload.options = pollOpts.map((o) => ({ id: o.id, text: o.el.value })); payload.extra.multi = multiBox.checked ? '1' : ''; }
+      if (planBox) payload.extra.da_org = planBox.checked ? '1' : '';
+      if (T.poll) {
+        payload.options = pollOpts.map((o) => (eventId ? { id: o.id, date: o.el.value, time: o.time.value } : { id: o.id, text: o.el.value }));
+        payload.extra.multi = eventId || multiBox.checked ? '1' : '';
+        if (eventId) payload.extra.event_id = eventId;
+      }
       if (T.fund && exclBox) { // se l'elenco persone non si è caricato non tocco gli esclusi
         const boxes = [...exclBox.querySelectorAll('input[data-uid]')];
         if (boxes.length) payload.excluded = boxes.filter((b) => b.checked).map((b) => Number(b.dataset.uid));
@@ -1116,7 +1178,7 @@ function itemModal(type, existing, prefill) {
         if (existing) await api('PUT', `/api/items/${existing.id}`, payload); else await api('POST', '/api/items', payload);
         close();
         toast(existing ? 'Salvato ✓' : prefill?.messageId ? 'Creato dal messaggio ✓' : 'Aggiunto ✓');
-        if (!existing && !prefill?.messageId && state.route !== type) location.hash = `#/${type}`;
+        if (!existing && !prefill?.messageId && !eventId && state.route !== type) location.hash = `#/${type}`; // il sondaggio sulla data si vede già nell'evento
         await refresh();
       } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); save.disabled = false; }
     },

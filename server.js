@@ -100,7 +100,9 @@ CREATE TABLE IF NOT EXISTS poll_options ( -- sondaggi: le risposte possibili
   id INTEGER PRIMARY KEY,
   item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   text TEXT NOT NULL,
-  pos INTEGER NOT NULL DEFAULT 0
+  pos INTEGER NOT NULL DEFAULT 0,
+  date TEXT NOT NULL DEFAULT '', -- solo nei sondaggi sulla data di un evento da organizzare
+  time TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS poll_options_item ON poll_options(item_id);
 CREATE TABLE IF NOT EXISTS poll_votes (
@@ -130,8 +132,8 @@ CREATE TABLE IF NOT EXISTS messages (
 // ---------- Tipi di contenuto ----------
 const KINDS = ['Cinema', 'Pranzo', 'Cena', 'Aperitivo', 'Brunch / colazione', 'Festa', 'Gita', 'Sport', 'Altro']; // tipi di evento
 const TYPES = {
-  evento: { extra: ['kind'], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' },
-  sondaggio: { extra: ['multi'], reactions: [], push: '📊 Nuovo sondaggio' },
+  evento: { extra: ['kind', 'da_org'], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' }, // da_org: da organizzare, ancora senza data
+  sondaggio: { extra: ['multi'], reactions: [], push: '📊 Nuovo sondaggio' }, // extra.event_id (messo solo dal server): sondaggio sulla data di un evento
   colletta: { extra: ['quota', 'event_id'], reactions: [], push: '💰 Nuova raccolta fondi' },
   ristorante: { extra: ['cucina'], reactions: ['like'], push: '🍕 Nuovo ristorante' },
   posto: { extra: [], reactions: ['like'], push: '📍 Nuovo posto' },
@@ -144,6 +146,8 @@ const TYPES = {
 function migrate() {
   db.exec('BEGIN');
   try {
+    const cols = db.prepare('PRAGMA table_info(poll_options)').all().map((c) => c.name);
+    for (const c of ['date', 'time']) if (!cols.includes(c)) db.exec(`ALTER TABLE poll_options ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
     const upd = db.prepare("UPDATE items SET type = 'evento', extra = ? WHERE id = ?");
     const momento = { Pranzo: 'Pranzo', Cena: 'Cena', Aperitivo: 'Aperitivo', Colazione: 'Brunch / colazione', Brunch: 'Brunch / colazione' };
     for (const it of db.prepare("SELECT id, extra FROM items WHERE type = 'pranzo_cena'").all()) {
@@ -298,6 +302,7 @@ function cleanExtra(type, extra) {
     if (v) out[k] = v;
   }
   if (type === 'evento' && !KINDS.includes(out.kind)) out.kind = 'Altro';
+  if (type === 'evento' && out.da_org !== '1') delete out.da_org;
   if (type === 'sondaggio' && out.multi !== '1') delete out.multi;
   if (type === 'proposta' && !PROPOSAL_STATES.includes(out.stato)) delete out.stato;
   if (type === 'colletta') {
@@ -341,15 +346,36 @@ function parseOptions(raw) {
   if (out.length > 10) throw new HttpError(400, 'Al massimo 10 risposte');
   return out;
 }
+// risposte di un sondaggio sulla data: giorno (obbligatorio) e ora (facoltativa)
+function parseDateOptions(raw) {
+  const out = [], seen = new Set();
+  for (const o of Array.isArray(raw) ? raw : []) {
+    const date = str(o?.date, 10), time = str(o?.time, 5);
+    if (!date && !time) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Indica il giorno di ogni proposta');
+    if (time && !/^\d{2}:\d{2}$/.test(time)) throw new HttpError(400, 'Ora non valida');
+    if (seen.has(date + time)) throw new HttpError(400, 'Due date sono uguali');
+    seen.add(date + time);
+    out.push({ id: Number.isInteger(o.id) ? o.id : null, date, time, text: prettyDate(date) + (time ? ' · ' + time : '') });
+  }
+  if (out.length < 2) throw new HttpError(400, 'Servono almeno due date');
+  if (out.length > 10) throw new HttpError(400, 'Al massimo 10 date');
+  return out;
+}
 function writeOptions(itemId, opts) {
   const cur = new Set(db.prepare('SELECT id FROM poll_options WHERE item_id = ?').all(itemId).map((o) => o.id));
   const keep = new Set();
   opts.forEach((o, i) => {
-    if (o.id && cur.has(o.id) && !keep.has(o.id)) { db.prepare('UPDATE poll_options SET text = ?, pos = ? WHERE id = ?').run(o.text, i, o.id); keep.add(o.id); }
-    else db.prepare('INSERT INTO poll_options (item_id, text, pos) VALUES (?,?,?)').run(itemId, o.text, i);
+    const vals = [o.text, i, o.date || '', o.time || ''];
+    if (o.id && cur.has(o.id) && !keep.has(o.id)) { db.prepare('UPDATE poll_options SET text = ?, pos = ?, date = ?, time = ? WHERE id = ?').run(...vals, o.id); keep.add(o.id); }
+    else db.prepare('INSERT INTO poll_options (text, pos, date, time, item_id) VALUES (?,?,?,?,?)').run(...vals, itemId);
   });
   for (const id of cur) if (!keep.has(id)) db.prepare('DELETE FROM poll_options WHERE id = ?').run(id); // i voti di una risposta tolta spariscono con lei
 }
+// ----- Eventi da organizzare e sondaggi collegati sulla data -----
+const toPlan = (it) => !!it && it.type === 'evento' && JSON.parse(it.extra).da_org === '1';
+const datePolls = (eventId) => db.prepare("SELECT * FROM items WHERE type = 'sondaggio' AND json_extract(extra, '$.event_id') = ?").all(String(eventId));
+const closeDatePolls = (eventId) => { for (const p of datePolls(eventId)) db.prepare('UPDATE items SET done = 1 WHERE id = ?').run(p.id); };
 // ----- Raccolte fondi: chi è escluso non le vede -----
 function canSee(it, userId) {
   if (it.type !== 'colletta' || it.user_id === userId) return true;
@@ -379,7 +405,7 @@ function listItems(user) {
   for (const r of db.prepare('SELECT item_id, user_id FROM fund_excluded').all()) (excl.get(r.item_id) || excl.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
   for (const r of db.prepare('SELECT item_id, user_id FROM fund_paid').all()) (paid.get(r.item_id) || paid.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
   const opts = new Map(), votesBy = new Map();
-  for (const o of db.prepare('SELECT id, item_id, text FROM poll_options ORDER BY item_id, pos, id').all()) (opts.get(o.item_id) || opts.set(o.item_id, []).get(o.item_id)).push(o);
+  for (const o of db.prepare('SELECT id, item_id, text, date, time FROM poll_options ORDER BY item_id, pos, id').all()) (opts.get(o.item_id) || opts.set(o.item_id, []).get(o.item_id)).push(o);
   for (const v of db.prepare('SELECT v.option_id, v.user_id, u.display_name AS name FROM poll_votes v JOIN users u ON u.id = v.user_id ORDER BY u.display_name COLLATE NOCASE').all()) {
     (votesBy.get(v.option_id) || votesBy.set(v.option_id, []).get(v.option_id)).push({ user_id: v.user_id, name: v.name });
   }
@@ -406,7 +432,7 @@ function listItems(user) {
       o.review = r ? { state: r.state, effort: r.effort, parere: r.parere, note: r.admin_note, branch: r.branch, summary: r.summary } : { state: 'pending' };
     }
     if (i.type === 'sondaggio') {
-      o.poll = { closed: pollClosed(i), multi: o.extra.multi === '1', options: (opts.get(i.id) || []).map((p) => ({ id: p.id, text: p.text, votes: votesBy.get(p.id) || [] })) };
+      o.poll = { closed: pollClosed(i), multi: o.extra.multi === '1', options: (opts.get(i.id) || []).map((p) => ({ id: p.id, text: p.text, date: p.date, time: p.time, votes: votesBy.get(p.id) || [] })) };
     }
     return o;
   });
@@ -777,7 +803,18 @@ async function handleApi(req, res, url) {
     let extra = cleanExtra(b.type, b.extra);
     if (b.type === 'proposta' && !user.is_admin) { const e = JSON.parse(extra); delete e.stato; extra = JSON.stringify(e); f.done = 0; } // stato e "fatta" solo agli admin
     const isPoll = b.type === 'sondaggio';
-    const pollOpts = isPoll ? parseOptions(b.options) : null;
+    if (JSON.parse(extra).da_org) { f.date = ''; f.time = ''; }
+    // sondaggio sulla data: lo apre chi ha creato l'evento (o un admin), uno aperto alla volta, sempre a scelta multipla
+    const forEvent = isPoll && b.extra?.event_id ? Number(b.extra.event_id) : 0;
+    if (forEvent) {
+      const ev = db.prepare('SELECT * FROM items WHERE id = ?').get(forEvent);
+      if (!toPlan(ev)) throw new HttpError(400, 'Questo evento non è da organizzare');
+      assertCanEdit(user, ev.user_id);
+      if (datePolls(ev.id).some((x) => !pollClosed(x))) throw new HttpError(400, 'C\'è già un sondaggio aperto sulla data di questo evento');
+      extra = JSON.stringify({ multi: '1', event_id: String(ev.id) });
+    }
+    const pollOpts = isPoll ? (forEvent ? parseDateOptions : parseOptions)(b.options) : null;
+    if (forEvent && pollOpts.some((o) => o.date < localISO(new Date()))) throw new HttpError(400, 'Una delle date è già passata');
     if (isPoll && pollClosed({ done: 0, date: f.date, time: f.time })) throw new HttpError(400, 'La scadenza è già passata');
     const r = db.prepare(
       `INSERT INTO items (type, title, notes, date, time, place, url, extra, done, user_id)
@@ -792,7 +829,7 @@ async function handleApi(req, res, url) {
     const targets = isFund ? fundPayers(it) : b.type === 'proposta' ? db.prepare('SELECT id FROM users WHERE is_admin = 1 AND id != ?').all(user.id).map((u) => u.id) : db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id);
     const quota = isFund ? ` · ${Number(JSON.parse(extra).quota).toLocaleString('it-IT', { minimumFractionDigits: 2 })} € a testa` : '';
     notify(targets, 'new_item', {
-      title: TYPES[b.type].push,
+      title: JSON.parse(extra).da_org ? '🧭 Da organizzare: ci stai?' : TYPES[b.type].push,
       body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? (isPoll ? ' · chiude ' : ' · ') + prettyDate(f.date) : ''}${quota}`,
       url: `/#/${b.type}`, tag: `item-${id}`,
     });
@@ -805,8 +842,11 @@ async function handleApi(req, res, url) {
       assertCanEdit(user, it.user_id);
       const b = await readBody(req);
       const f = typeRules(it.type, validateItem(b, true));
-      const pollOpts = it.type === 'sondaggio' && b.options !== undefined ? parseOptions(b.options) : null;
+      const forEvent = it.type === 'sondaggio' ? JSON.parse(it.extra).event_id : null; // il collegamento non si cambia
+      const pollOpts = it.type === 'sondaggio' && b.options !== undefined ? (forEvent ? parseDateOptions : parseOptions)(b.options) : null;
       let extraJson = cleanExtra(it.type, b.extra);
+      if (forEvent) extraJson = JSON.stringify({ multi: '1', event_id: forEvent });
+      if (JSON.parse(extraJson).da_org) { f.date = ''; f.time = ''; }
       if (it.type === 'proposta' && !user.is_admin) { // chi non è admin non cambia lo stato
         const e = JSON.parse(extraJson), old = JSON.parse(it.extra);
         if (old.stato) e.stato = old.stato; else delete e.stato;
@@ -816,12 +856,17 @@ async function handleApi(req, res, url) {
         `UPDATE items SET title=?, notes=?, date=?, time=?, place=?, url=?, extra=?, done=?, updated_at=datetime('now') WHERE id=?`)
         .run(f.title, f.notes, f.date, f.time, f.place, f.url, extraJson, f.done, id);
       if (pollOpts) writeOptions(id, pollOpts);
+      if (toPlan(it) && !JSON.parse(extraJson).da_org) closeDatePolls(id); // non è più da organizzare: il sondaggio non serve più
       if (it.type === 'colletta' && Array.isArray(b.excluded)) setExcluded(id, it.user_id, b.excluded);
       if (f.date !== it.date || f.time !== it.time) db.prepare('DELETE FROM reminders_sent WHERE item_id = ?').run(id);
       return send(res, 200, { ok: true });
     }
     if (method === 'DELETE') {
       assertCanEdit(user, it.user_id);
+      if (it.type === 'evento') { // il sondaggio sulla data si chiude e si scollega (l'id dell'evento potrebbe essere riusato)
+        closeDatePolls(id);
+        for (const x of datePolls(id)) db.prepare("UPDATE items SET extra = json_remove(extra, '$.event_id') WHERE id = ?").run(x.id);
+      }
       db.prepare('DELETE FROM items WHERE id = ?').run(id);
       return send(res, 200, { ok: true });
     }
@@ -845,6 +890,24 @@ async function handleApi(req, res, url) {
     if (!fundPayers(it).includes(target)) throw new HttpError(400, 'Questa persona non deve versare la quota');
     if (b.paid) db.prepare('INSERT OR IGNORE INTO fund_paid (item_id, user_id) VALUES (?,?)').run(it.id, target);
     else db.prepare('DELETE FROM fund_paid WHERE item_id = ? AND user_id = ?').run(it.id, target);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/choose$/)) && method === 'PUT') {
+    // chi organizza (o un admin) mette nell'evento la data scelta dal sondaggio: decide anche i pareggi
+    const poll = getItemOr404(Number(m[1]), user);
+    const eventId = poll.type === 'sondaggio' ? JSON.parse(poll.extra).event_id : null;
+    const ev = eventId ? db.prepare('SELECT * FROM items WHERE id = ?').get(Number(eventId)) : null;
+    if (!toPlan(ev)) throw new HttpError(400, 'Non c\'è un evento da organizzare collegato');
+    assertCanEdit(user, ev.user_id);
+    const b = await readBody(req);
+    const o = Number.isInteger(b.option_id) ? db.prepare('SELECT date, time FROM poll_options WHERE id = ? AND item_id = ?').get(b.option_id, poll.id) : null;
+    if (!o || !o.date) throw new HttpError(400, 'Risposta non valida');
+    if (o.date < localISO(new Date())) throw new HttpError(400, 'Questa data è già passata');
+    const extra = JSON.parse(ev.extra);
+    delete extra.da_org;
+    db.prepare("UPDATE items SET date = ?, time = ?, extra = ?, updated_at = datetime('now') WHERE id = ?").run(o.date, o.time, JSON.stringify(extra), ev.id);
+    db.prepare('DELETE FROM reminders_sent WHERE item_id = ?').run(ev.id);
+    closeDatePolls(ev.id);
     return send(res, 200, { ok: true });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/vote$/)) && method === 'PUT') {
