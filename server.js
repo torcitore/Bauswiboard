@@ -314,14 +314,18 @@ function cleanExtra(type, extra) {
 function typeRules(type, f) {
   if (type === 'film_serie') { f.date = ''; f.time = ''; f.place = ''; }
   if (type === 'colletta') { f.time = ''; f.place = ''; }
-  if (type === 'sondaggio') f.place = '';
+  if (type === 'sondaggio') {
+    f.place = '';
+    if (f.date && !f.time) throw new HttpError(400, 'Indica anche l\'ora di chiusura');
+  }
   return f;
 }
 // ----- Sondaggi -----
-// chiuso se l'ha chiuso chi l'ha creato o se è passata la scadenza (senza ora: fine giornata)
+// chiuso se l'ha chiuso chi l'ha creato o se è passata la scadenza (i vecchi sondaggi senza ora: fine giornata)
+const pollDeadline = (it) => new Date(`${it.date}T${it.time || '23:59'}:${it.time ? '00' : '59'}`).getTime();
 function pollClosed(it) {
   if (it.done) return true;
-  return !!it.date && Date.now() > new Date(`${it.date}T${it.time || '23:59'}:${it.time ? '00' : '59'}`).getTime();
+  return !!it.date && Date.now() > pollDeadline(it);
 }
 function parseOptions(raw) {
   if (!Array.isArray(raw)) throw new HttpError(400, 'Servono almeno due risposte');
@@ -603,6 +607,30 @@ function runFundReminders() {
     for (const uid of targets) mark.run(it.id, uid, kind);
   }
 }
+// ----- Sondaggi: promemoria a chi non ha ancora votato -----
+// Nelle 24 ore prima della chiusura, solo di giorno (9-21). Niente per i sondaggi che durano meno di un giorno,
+// e mai nelle prime 6 ore dalla creazione (arriverebbe insieme all'avviso del nuovo sondaggio).
+function runPollReminders() {
+  const now = new Date();
+  if (now.getHours() < 9 || now.getHours() >= 21) return;
+  const polls = db.prepare("SELECT * FROM items WHERE type = 'sondaggio' AND done = 0 AND date != ''").all();
+  for (const it of polls) {
+    const end = pollDeadline(it), created = new Date(it.created_at.replace(' ', 'T') + 'Z').getTime();
+    if (!(end > now && end - now <= 24 * 36e5)) continue;
+    if (end - created < 24 * 36e5 || now - created < 6 * 36e5) continue;
+    const targets = db.prepare(
+      `SELECT id FROM users WHERE id NOT IN (SELECT v.user_id FROM poll_votes v JOIN poll_options o ON o.id = v.option_id WHERE o.item_id = ?)
+         AND id NOT IN (SELECT user_id FROM reminders_sent WHERE item_id = ? AND kind = 'p-d1')`).all(it.id, it.id).map((u) => u.id);
+    if (!targets.length) continue;
+    const when = it.date === localISO(now) ? 'oggi' : 'domani';
+    notify(targets, 'reminders', {
+      title: '📊 Non hai ancora votato', body: `${clip(it.title, 70)} · chiude ${when}${it.time ? ' alle ' + it.time : ''}`,
+      url: '/#/sondaggio', tag: `poll-${it.id}`,
+    });
+    const mark = db.prepare("INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,'p-d1')");
+    for (const uid of targets) mark.run(it.id, uid);
+  }
+}
 // Riepilogo: la domenica dalle 18, gli appuntamenti dei prossimi 7 giorni.
 function runDigest() {
   const now = new Date();
@@ -621,7 +649,7 @@ function runDigest() {
     { title: '🗓 Questa settimana', body: lines.join('\n'), url: '/#/home', tag: 'digest' });
 }
 function runScheduled() {
-  try { runReminders(); runFundReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
+  try { runReminders(); runFundReminders(); runPollReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
 }
 
 // ---------- Accesso riservato per lo script che legge le proposte (cron sul Raspberry) ----------

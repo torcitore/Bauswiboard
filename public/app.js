@@ -13,7 +13,7 @@ const TYPES = {
   sondaggio: {
     label: 'Sondaggi', one: 'Sondaggio', icon: '📊', hint: 'Decidiamo insieme (anche più risposte)',
     poll: true, doneLabel: 'Chiuso', todoLabel: 'Aperti', defaultFilter: 'todo', by: 'Creato da',
-    labels: { date: 'Chiude il (facoltativo)', time: 'Alle ore (facoltativo)', notes: 'Dettagli' },
+    labels: { date: 'Chiude il (facoltativo)', time: 'Alle ore (se c’è la data)', notes: 'Dettagli' },
     fields: ['date', 'time', 'notes'],
   },
   colletta: {
@@ -187,7 +187,7 @@ async function disablePush() {
 }
 const PREF_LABELS = [
   ['new_item', 'Nuovi eventi e contenuti aggiunti dagli altri'],
-  ['reminders', 'Promemoria: eventi a cui vai e quote da pagare'],
+  ['reminders', 'Promemoria: eventi a cui vai, quote da pagare e sondaggi da votare'],
   ['comments', 'Commenti a ciò che ho aggiunto o commentato'],
   ['digest', 'Riepilogo della settimana (domenica sera)'],
   ['chat', 'Messaggi della chat (un solo avviso alla volta)'],
@@ -305,6 +305,12 @@ window.addEventListener('resize', syncViewport);
 // Con `admin: true` la voce la vedono solo gli admin.
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
+  {
+    id: '2026-12-12.4',
+    items: [
+      ['⏳', 'Promemoria per i sondaggi', 'Se non hai ancora votato, ricevi un avviso nelle 24 ore prima della chiusura (di giorno, con le notifiche attive). Chi mette una data di chiusura ora indica anche l’ora.'],
+    ],
+  },
   {
     id: '2026-12-12.3',
     admin: true, // solo per gli admin

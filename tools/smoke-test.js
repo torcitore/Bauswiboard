@@ -60,6 +60,9 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
     ok(list.s === 200 && list.j.items.length === Object.keys(samples).length, 'elenco contenuti completo');
     const poll = list.j.items.find((i) => i.type === 'sondaggio');
     ok((await user('PUT', `/api/items/${poll.id}/vote`, { option_ids: [poll.poll.options[0].id] })).s === 200, 'voto in un sondaggio');
+    const dated = { type: 'sondaggio', title: 'Con scadenza', options: ['A', 'B'], date: day };
+    ok((await user('POST', '/api/items', dated)).s === 400, 'un sondaggio con data chiede anche l\'ora');
+    ok((await user('POST', '/api/items', { ...dated, time: '18:00' })).s === 201, 'sondaggio con data e ora');
     ok((await user('POST', '/api/chat', { body: 'ciao' })).s === 201 && (await user('GET', '/api/chat')).j.messages.length === 1, 'chat');
     ok((await user('GET', '/api/users')).s === 200, 'elenco utenti');
     ok((await user('GET', '/api/push/config')).s === 200, 'configurazione notifiche');
