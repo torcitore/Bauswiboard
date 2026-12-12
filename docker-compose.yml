@@ -5,9 +5,12 @@ services:
     restart: unless-stopped
     expose:
       - "3000"
+    ports:
+      - "127.0.0.1:3000:3000"   # solo dal Raspberry stesso: lo usa il bot delle proposte (tools/proposals-bot.js)
     environment:
       COOKIE_SECURE: "1"   # dietro Caddy si naviga in HTTPS
       TRUST_PROXY: "1"     # l'IP reale del client arriva da Caddy (X-Forwarded-For)
+      BOT_TOKEN: "${BOT_TOKEN:-}"   # chiave del bot delle proposte: sta nel file .env (non va su GitHub)
     volumes:
       - ./data:/data
 

@@ -261,3 +261,30 @@ input[type=number]:focus { outline: 2px solid var(--accent); outline-offset: 1px
 .fund .nudge { margin-top: 12px; width: 100%; }
 .row-date { flex: none; font-size: .85rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-type { margin-left: auto; }
+
+/* Sondaggi */
+.poll { margin-top: 12px; display: grid; gap: 8px; }
+.poll-note { margin: 0; font-size: .86rem; }
+.poll-btn { position: relative; overflow: hidden; width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; min-height: 46px; padding: 10px 12px; background: var(--bg); border: 1.5px solid var(--line); border-radius: 12px; cursor: pointer; }
+.poll-btn:disabled { cursor: default; }
+.poll-bar { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent-soft); transition: width .25s; }
+.poll-btn > :not(.poll-bar) { position: relative; }
+.poll-mark { font-size: 1.15rem; line-height: 1; }
+.poll-text { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.poll-n { font-weight: 700; color: var(--muted); }
+.poll-opt.on .poll-btn { border-color: var(--accent); }
+.poll-opt.win .poll-btn { border-color: var(--ok); }
+.poll-opt.win .poll-bar { background: var(--ok-bg); }
+.poll-who { font-size: .82rem; color: var(--muted); margin: 3px 4px 0; }
+.poll-edit { display: grid; gap: 8px; margin-bottom: 8px; }
+.poll-edit-row { display: flex; gap: 6px; align-items: center; }
+.poll-edit-row input { flex: 1; }
+
+/* Parere di Claude sulle proposte (admin) */
+.review { margin-top: 12px; padding: 12px; border: 1.5px dashed var(--gold); border-radius: 12px; background: var(--bg); }
+.review-h { font-size: .9rem; }
+.review-note { margin: 6px 0 0; font-size: .88rem; }
+.review-text { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-fail { margin: 8px 0 0; color: var(--err-ink); background: var(--err-bg); padding: 8px 10px; border-radius: 10px; font-size: .9rem; }
+.review textarea { margin-top: 10px; min-height: 64px; }
+.review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

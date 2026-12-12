@@ -6,6 +6,8 @@ Bacheca condivisa per amici/famiglia: eventi, raccolte fondi, ristoranti da prov
 - **Raccolte fondi**: si indica la quota a testa (anche collegandola a un evento) e si possono **escludere** delle persone:
   chi è escluso non la vede affatto (utile per i regali a sorpresa) e non deve versare. Chi organizza non versa.
   Ognuno segna "Ho pagato"; anche chi organizza può segnarlo per gli altri e chiudere la raccolta.
+- **Sondaggi**: una domanda con 2–10 risposte, anche a scelta multipla e con scadenza (o chiusura a mano). Tutti ricevono una notifica, si vede chi ha votato cosa e si può cambiare voto finché è aperto. In home c'è "Da votare".
+- **Proposte**: tab dove chiunque scrive idee per l'app; gli altri le appoggiano con 👍. Solo gli admin ne cambiano lo stato (in valutazione, pianificata, fatta, scartata) e ricevono una notifica per ogni nuova proposta. Per leggerle da terminale: `node tools/proposte.js` (`--tutte` per anche quelle chiuse).
 - **Promemoria quote**: chi non ha pagato riceve un avviso (2 giorni prima, il giorno prima, il giorno stesso e il giorno dopo la scadenza; senza scadenza dopo 3 giorni e poi ogni settimana, di giorno). Chi organizza può anche sollecitare a mano.
 - **Film & serie**: lista di consigli da guardare, da segnare come "Visto". Il cinema è un tipo di evento.
 
@@ -44,3 +46,14 @@ Tutto è in `data/bauswi.db` (con i file `-wal`/`-shm`): copia la cartella `data
 
 ## Sviluppo
     PORT=3000 DATA_DIR=./data node server.js
+
+## Bot delle proposte (parere e implementazione automatici)
+Quando qualcuno scrive una proposta, un controllo da cron fa scrivere a Claude un parere (solo agli admin, nella scheda della proposta) e manda loro una notifica.
+L'admin può **approvare** dalla pagina: Claude implementa allora la funzione su un **ramo git separato** (`proposta-N`, in `~/bauswi-bot-work/`), la prova
+con `node tools/smoke-test.js` e avvisa. **Non pubblica e non fa push**: per metterla online si rivede il ramo in una sessione con Claude.
+
+- Script: `tools/proposals-bot.js` (lanciato da cron ogni 5 minuti, con `flock`); log in `~/.local/state/bauswi-bot.log`. Se non ci sono proposte nuove non fa nulla e non costa nulla.
+- Sicurezza: il testo delle proposte è dato non fidato. Il parere usa solo Read/Grep/Glob su una copia del codice **senza** `.env`, `data/` e `.git`.
+  L'implementazione ha solo comandi git/node precisi, non può toccare `.env`, Docker, Caddy né lo script stesso (controllato dopo).
+- L'app parla con lo script tramite `/api/bot/*`: serve la chiave `BOT_TOKEN` (file `.env`, non su GitHub), la porta è aperta solo su `127.0.0.1` e Caddy la blocca da internet.
+- Cron: `*/5 * * * * flock -n /tmp/bauswi-bot.lock /usr/bin/node /home/niccopi/calendamici/tools/proposals-bot.js`

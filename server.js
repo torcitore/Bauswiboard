@@ -96,6 +96,28 @@ CREATE TABLE IF NOT EXISTS fund_paid ( -- chi ha già versato la quota
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (item_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS poll_options ( -- sondaggi: le risposte possibili
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  pos INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS poll_options_item ON poll_options(item_id);
+CREATE TABLE IF NOT EXISTS poll_votes (
+  option_id INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (option_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS proposal_ai ( -- parere automatico di Claude su una proposta e stato dell'eventuale implementazione (solo admin)
+  item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'pending', -- pending reviewing reviewed approved implementing implemented failed declined
+  effort TEXT NOT NULL DEFAULT '',
+  parere TEXT NOT NULL DEFAULT '',
+  admin_note TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -109,12 +131,14 @@ CREATE TABLE IF NOT EXISTS messages (
 const KINDS = ['Cinema', 'Pranzo', 'Cena', 'Aperitivo', 'Brunch / colazione', 'Festa', 'Gita', 'Sport', 'Altro']; // tipi di evento
 const TYPES = {
   evento: { extra: ['kind'], reactions: ['going', 'maybe', 'no'], push: '🎉 Nuovo evento' },
+  sondaggio: { extra: ['multi'], reactions: [], push: '📊 Nuovo sondaggio' },
   colletta: { extra: ['quota', 'event_id'], reactions: [], push: '💰 Nuova raccolta fondi' },
   ristorante: { extra: ['cucina'], reactions: ['like'], push: '🍕 Nuovo ristorante' },
   posto: { extra: [], reactions: ['like'], push: '📍 Nuovo posto' },
   ricetta: { extra: ['ingredienti', 'procedimento'], reactions: ['like'], push: '🥘 Nuova ricetta' },
   film_serie: { extra: ['tipo', 'piattaforma'], reactions: ['like'], push: '🎬 Nuovo consiglio film / serie' },
   altro: { extra: [], reactions: ['like'], push: '💡 Nuova idea' },
+  proposta: { extra: ['stato'], reactions: ['like'], push: '🚀 Nuova proposta per Bauswi' }, // idee per l'app: solo gli admin ne cambiano lo stato
 };
 // Migrazione: pranzi/cene e film "al cinema" con data diventano eventi con un tipo; i film restano consigli senza data.
 function migrate() {
@@ -139,6 +163,7 @@ function migrate() {
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 migrate();
+const PROPOSAL_STATES = ['In valutazione', 'Pianificata', 'Scartata'];
 const MAX = { title: 120, notes: 5000, place: 200, url: 500, extra: 5000, comment: 1000 };
 
 // ---------- Password ----------
@@ -273,6 +298,8 @@ function cleanExtra(type, extra) {
     if (v) out[k] = v;
   }
   if (type === 'evento' && !KINDS.includes(out.kind)) out.kind = 'Altro';
+  if (type === 'sondaggio' && out.multi !== '1') delete out.multi;
+  if (type === 'proposta' && !PROPOSAL_STATES.includes(out.stato)) delete out.stato;
   if (type === 'colletta') {
     const q = Math.round(Number(String(out.quota || '').replace(',', '.')) * 100) / 100;
     if (!(q > 0 && q <= 100000)) throw new HttpError(400, 'Indica la quota a testa (in euro)');
@@ -287,7 +314,37 @@ function cleanExtra(type, extra) {
 function typeRules(type, f) {
   if (type === 'film_serie') { f.date = ''; f.time = ''; f.place = ''; }
   if (type === 'colletta') { f.time = ''; f.place = ''; }
+  if (type === 'sondaggio') f.place = '';
   return f;
+}
+// ----- Sondaggi -----
+// chiuso se l'ha chiuso chi l'ha creato o se è passata la scadenza (senza ora: fine giornata)
+function pollClosed(it) {
+  if (it.done) return true;
+  return !!it.date && Date.now() > new Date(`${it.date}T${it.time || '23:59'}:${it.time ? '00' : '59'}`).getTime();
+}
+function parseOptions(raw) {
+  if (!Array.isArray(raw)) throw new HttpError(400, 'Servono almeno due risposte');
+  const out = [], seen = new Set();
+  for (const o of raw) {
+    const text = str(typeof o === 'string' ? o : o?.text, 100);
+    if (!text) continue;
+    if (seen.has(text.toLowerCase())) throw new HttpError(400, 'Due risposte sono uguali');
+    seen.add(text.toLowerCase());
+    out.push({ id: Number.isInteger(o?.id) ? o.id : null, text });
+  }
+  if (out.length < 2) throw new HttpError(400, 'Servono almeno due risposte');
+  if (out.length > 10) throw new HttpError(400, 'Al massimo 10 risposte');
+  return out;
+}
+function writeOptions(itemId, opts) {
+  const cur = new Set(db.prepare('SELECT id FROM poll_options WHERE item_id = ?').all(itemId).map((o) => o.id));
+  const keep = new Set();
+  opts.forEach((o, i) => {
+    if (o.id && cur.has(o.id) && !keep.has(o.id)) { db.prepare('UPDATE poll_options SET text = ?, pos = ? WHERE id = ?').run(o.text, i, o.id); keep.add(o.id); }
+    else db.prepare('INSERT INTO poll_options (item_id, text, pos) VALUES (?,?,?)').run(itemId, o.text, i);
+  });
+  for (const id of cur) if (!keep.has(id)) db.prepare('DELETE FROM poll_options WHERE id = ?').run(id); // i voti di una risposta tolta spariscono con lei
 }
 // ----- Raccolte fondi: chi è escluso non le vede -----
 function canSee(it, userId) {
@@ -317,6 +374,12 @@ function listItems(user) {
   const excl = new Map(), paid = new Map();
   for (const r of db.prepare('SELECT item_id, user_id FROM fund_excluded').all()) (excl.get(r.item_id) || excl.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
   for (const r of db.prepare('SELECT item_id, user_id FROM fund_paid').all()) (paid.get(r.item_id) || paid.set(r.item_id, new Set()).get(r.item_id)).add(r.user_id);
+  const opts = new Map(), votesBy = new Map();
+  for (const o of db.prepare('SELECT id, item_id, text FROM poll_options ORDER BY item_id, pos, id').all()) (opts.get(o.item_id) || opts.set(o.item_id, []).get(o.item_id)).push(o);
+  for (const v of db.prepare('SELECT v.option_id, v.user_id, u.display_name AS name FROM poll_votes v JOIN users u ON u.id = v.user_id ORDER BY u.display_name COLLATE NOCASE').all()) {
+    (votesBy.get(v.option_id) || votesBy.set(v.option_id, []).get(v.option_id)).push({ user_id: v.user_id, name: v.name });
+  }
+  const reviews = user.is_admin ? new Map(db.prepare('SELECT * FROM proposal_ai').all().map((r) => [r.item_id, r])) : null;
   const items = all.filter((i) => i.type !== 'colletta' || i.user_id === user.id || !excl.get(i.id)?.has(user.id));
   const reacts = db.prepare(
     `SELECT r.item_id, r.user_id, r.value, u.display_name AS name
@@ -334,8 +397,26 @@ function listItems(user) {
       // la lista degli esclusi la vede solo chi può modificare
       if (user.is_admin || user.id === i.user_id) o.fund.excluded = users.filter((u) => ex.has(u.id)).map((u) => ({ user_id: u.id, name: u.display_name }));
     }
+    if (i.type === 'proposta' && reviews) { // il parere lo vedono solo gli admin
+      const r = reviews.get(i.id);
+      o.review = r ? { state: r.state, effort: r.effort, parere: r.parere, note: r.admin_note, branch: r.branch, summary: r.summary } : { state: 'pending' };
+    }
+    if (i.type === 'sondaggio') {
+      o.poll = { closed: pollClosed(i), multi: o.extra.multi === '1', options: (opts.get(i.id) || []).map((p) => ({ id: p.id, text: p.text, votes: votesBy.get(p.id) || [] })) };
+    }
     return o;
   });
+}
+// ----- Proposte: parere e implementazione automatici -----
+const adminIds = (exceptId = 0) => db.prepare('SELECT id FROM users WHERE is_admin = 1 AND id != ?').all(exceptId).map((u) => u.id);
+function setReview(itemId, f) {
+  const cur = db.prepare('SELECT * FROM proposal_ai WHERE item_id = ?').get(itemId) || { state: 'pending', effort: '', parere: '', admin_note: '', branch: '', summary: '' };
+  const n = { ...cur, ...f };
+  db.prepare(
+    `INSERT INTO proposal_ai (item_id, state, effort, parere, admin_note, branch, summary, updated_at) VALUES (?,?,?,?,?,?,?,?)
+     ON CONFLICT(item_id) DO UPDATE SET state=excluded.state, effort=excluded.effort, parere=excluded.parere, admin_note=excluded.admin_note,
+       branch=excluded.branch, summary=excluded.summary, updated_at=excluded.updated_at`)
+    .run(itemId, n.state, n.effort, n.parere, n.admin_note, n.branch, n.summary, Date.now());
 }
 function getItemOr404(id, user) {
   const it = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
@@ -543,6 +624,56 @@ function runScheduled() {
   try { runReminders(); runFundReminders(); runDigest(); } catch (e) { console.error('scheduler:', e); }
 }
 
+// ---------- Accesso riservato per lo script che legge le proposte (cron sul Raspberry) ----------
+// Solo da localhost e con una chiave segreta (BOT_TOKEN); da fuori (Caddy aggiunge X-Forwarded-For) risponde come se non esistesse.
+const BOT_TOKEN = process.env.BOT_TOKEN || '';
+async function handleBot(req, res, p, method) {
+  const tok = String(req.headers['x-bot-token'] || '');
+  const ok = BOT_TOKEN.length >= 32 && !req.headers['x-forwarded-for'] && tok.length === BOT_TOKEN.length &&
+    crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(BOT_TOKEN));
+  if (!ok) throw new HttpError(404, 'Non trovato');
+  const push = (title, body) => notify(adminIds(), 'new_item', { title, body, url: '/#/proposta', tag: 'proposal-ai' });
+  if (p === '/api/bot/queue' && method === 'GET') {
+    const now = Date.now();
+    // lavori rimasti a metà (riavvio, errore): si rimettono in coda o si segnano falliti
+    db.prepare("UPDATE proposal_ai SET state = 'pending', updated_at = ? WHERE state = 'reviewing' AND updated_at < ?").run(now, now - 30 * 60e3);
+    db.prepare("UPDATE proposal_ai SET state = 'failed', summary = 'Interrotta: tempo scaduto', updated_at = ? WHERE state = 'implementing' AND updated_at < ?").run(now, now - 2 * 36e5);
+    const base = `SELECT i.id, i.title, i.notes, u.display_name AS author, r.parere, r.admin_note AS note
+      FROM items i JOIN users u ON u.id = i.user_id LEFT JOIN proposal_ai r ON r.item_id = i.id
+      WHERE i.type = 'proposta' AND i.done = 0 AND i.extra NOT LIKE '%Scartata%'`;
+    return send(res, 200, {
+      review: db.prepare(`${base} AND COALESCE(r.state, 'pending') = 'pending' ORDER BY i.id`).all(),
+      implement: db.prepare(`${base} AND r.state = 'approved' ORDER BY i.id`).all(),
+    });
+  }
+  const b = method === 'POST' ? await readBody(req) : {};
+  const id = Number(b.item_id), it = Number.isInteger(id) ? db.prepare("SELECT * FROM items WHERE id = ? AND type = 'proposta'").get(id) : null;
+  if (!it) throw new HttpError(404, 'Proposta non trovata');
+  const row = db.prepare('SELECT state FROM proposal_ai WHERE item_id = ?').get(id) || { state: 'pending' };
+  if (p === '/api/bot/claim' && method === 'POST') {
+    const want = { reviewing: 'pending', implementing: 'approved' }[b.state];
+    if (!want) throw new HttpError(400, 'Stato non valido');
+    if (row.state !== want) throw new HttpError(409, 'Già in lavorazione o cambiata nel frattempo');
+    setReview(id, { state: b.state });
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/bot/review' && method === 'POST') {
+    if (row.state !== 'reviewing') throw new HttpError(409, 'Non era in lettura');
+    const effort = ['piccola', 'media', 'grande'].includes(b.effort) ? b.effort : '';
+    setReview(id, { state: 'reviewed', effort, parere: str(b.parere, 3000) || 'Nessun parere.' });
+    push('🤖 Parere pronto su una proposta', `“${clip(it.title, 60)}”${effort ? ' · lavoro ' + effort : ''}: aprila per approvare`);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/bot/result' && method === 'POST') {
+    if (row.state !== 'implementing') throw new HttpError(409, 'Non era in lavorazione');
+    const good = !!b.ok;
+    setReview(id, { state: good ? 'implemented' : 'failed', summary: str(b.summary, 3000), branch: str(b.branch, 100) });
+    push(good ? '🛠 Proposta implementata (in anteprima)' : '⚠️ Implementazione non riuscita', `“${clip(it.title, 60)}”: ${good ? 'pronta da rivedere' : 'apri per i dettagli'}`);
+    return send(res, 200, { ok: true });
+  }
+  throw new HttpError(404, 'Non trovato');
+}
+
 // ---------- Router API ----------
 async function handleApi(req, res, url) {
   const method = req.method;
@@ -576,6 +707,8 @@ async function handleApi(req, res, url) {
     setSessionCookie(res, token, exp);
     return send(res, 200, { user: { id: u.id, username: u.username, display_name: u.display_name, is_admin: !!u.is_admin } });
   }
+
+  if (p.startsWith('/api/bot/')) return await handleBot(req, res, p, method);
 
   const user = currentUser(req);
   if (p === '/api/me' && method === 'GET') {
@@ -613,21 +746,26 @@ async function handleApi(req, res, url) {
   if (p === '/api/items' && method === 'POST') {
     const b = await readBody(req);
     const f = typeRules(b.type, validateItem(b, false));
-    const extra = cleanExtra(b.type, b.extra);
+    let extra = cleanExtra(b.type, b.extra);
+    if (b.type === 'proposta' && !user.is_admin) { const e = JSON.parse(extra); delete e.stato; extra = JSON.stringify(e); f.done = 0; } // stato e "fatta" solo agli admin
+    const isPoll = b.type === 'sondaggio';
+    const pollOpts = isPoll ? parseOptions(b.options) : null;
+    if (isPoll && pollClosed({ done: 0, date: f.date, time: f.time })) throw new HttpError(400, 'La scadenza è già passata');
     const r = db.prepare(
       `INSERT INTO items (type, title, notes, date, time, place, url, extra, done, user_id)
        VALUES (?,?,?,?,?,?,?,?,?,?)`)
       .run(b.type, f.title, f.notes, f.date, f.time, f.place, f.url, extra, f.done, user.id);
     const id = Number(r.lastInsertRowid);
     const isFund = b.type === 'colletta';
+    if (isPoll) writeOptions(id, pollOpts);
     if (isFund) setExcluded(id, user.id, b.excluded);
     else if (Number.isInteger(b.from_message)) db.prepare('UPDATE messages SET item_id = ? WHERE id = ? AND item_id IS NULL').run(id, b.from_message);
     const it = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
-    const targets = isFund ? fundPayers(it) : db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id);
+    const targets = isFund ? fundPayers(it) : b.type === 'proposta' ? db.prepare('SELECT id FROM users WHERE is_admin = 1 AND id != ?').all(user.id).map((u) => u.id) : db.prepare('SELECT id FROM users WHERE id != ?').all(user.id).map((u) => u.id);
     const quota = isFund ? ` · ${Number(JSON.parse(extra).quota).toLocaleString('it-IT', { minimumFractionDigits: 2 })} € a testa` : '';
     notify(targets, 'new_item', {
       title: TYPES[b.type].push,
-      body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? ' · ' + prettyDate(f.date) : ''}${quota}`,
+      body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? (isPoll ? ' · chiude ' : ' · ') + prettyDate(f.date) : ''}${quota}`,
       url: `/#/${b.type}`, tag: `item-${id}`,
     });
     return send(res, 201, { id });
@@ -639,9 +777,17 @@ async function handleApi(req, res, url) {
       assertCanEdit(user, it.user_id);
       const b = await readBody(req);
       const f = typeRules(it.type, validateItem(b, true));
+      const pollOpts = it.type === 'sondaggio' && b.options !== undefined ? parseOptions(b.options) : null;
+      let extraJson = cleanExtra(it.type, b.extra);
+      if (it.type === 'proposta' && !user.is_admin) { // chi non è admin non cambia lo stato
+        const e = JSON.parse(extraJson), old = JSON.parse(it.extra);
+        if (old.stato) e.stato = old.stato; else delete e.stato;
+        extraJson = JSON.stringify(e); f.done = it.done;
+      }
       db.prepare(
         `UPDATE items SET title=?, notes=?, date=?, time=?, place=?, url=?, extra=?, done=?, updated_at=datetime('now') WHERE id=?`)
-        .run(f.title, f.notes, f.date, f.time, f.place, f.url, cleanExtra(it.type, b.extra), f.done, id);
+        .run(f.title, f.notes, f.date, f.time, f.place, f.url, extraJson, f.done, id);
+      if (pollOpts) writeOptions(id, pollOpts);
       if (it.type === 'colletta' && Array.isArray(b.excluded)) setExcluded(id, it.user_id, b.excluded);
       if (f.date !== it.date || f.time !== it.time) db.prepare('DELETE FROM reminders_sent WHERE item_id = ?').run(id);
       return send(res, 200, { ok: true });
@@ -655,7 +801,8 @@ async function handleApi(req, res, url) {
   if ((m = p.match(/^\/api\/items\/(\d+)\/done$/)) && method === 'PUT') {
     // chiunque può segnare "provato / visto / visitato" (la raccolta fondi la chiude solo chi l'ha creata)
     const it = getItemOr404(Number(m[1]), user);
-    if (it.type === 'colletta') assertCanEdit(user, it.user_id);
+    if (it.type === 'colletta' || it.type === 'sondaggio') assertCanEdit(user, it.user_id);
+    if (it.type === 'proposta' && !user.is_admin) throw new HttpError(403, 'Solo gli amministratori cambiano lo stato di una proposta');
     const b = await readBody(req);
     db.prepare("UPDATE items SET done=?, updated_at=datetime('now') WHERE id=?").run(b.done ? 1 : 0, it.id);
     return send(res, 200, { ok: true });
@@ -670,6 +817,39 @@ async function handleApi(req, res, url) {
     if (!fundPayers(it).includes(target)) throw new HttpError(400, 'Questa persona non deve versare la quota');
     if (b.paid) db.prepare('INSERT OR IGNORE INTO fund_paid (item_id, user_id) VALUES (?,?)').run(it.id, target);
     else db.prepare('DELETE FROM fund_paid WHERE item_id = ? AND user_id = ?').run(it.id, target);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/vote$/)) && method === 'PUT') {
+    // la mia scelta (sostituisce quella di prima): una sola risposta, o più di una se il sondaggio lo permette
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type !== 'sondaggio') throw new HttpError(400, 'Non è un sondaggio');
+    if (pollClosed(it)) throw new HttpError(400, 'Il sondaggio è chiuso');
+    const b = await readBody(req);
+    const ids = [...new Set(Array.isArray(b.option_ids) ? b.option_ids.filter(Number.isInteger) : [])];
+    const valid = new Set(db.prepare('SELECT id FROM poll_options WHERE item_id = ?').all(it.id).map((o) => o.id));
+    if (!ids.every((id) => valid.has(id))) throw new HttpError(400, 'Risposta non valida');
+    if (JSON.parse(it.extra).multi !== '1' && ids.length > 1) throw new HttpError(400, 'Si può scegliere una sola risposta');
+    db.prepare('DELETE FROM poll_votes WHERE user_id = ? AND option_id IN (SELECT id FROM poll_options WHERE item_id = ?)').run(user.id, it.id);
+    for (const id of ids) db.prepare('INSERT INTO poll_votes (option_id, user_id) VALUES (?,?)').run(id, user.id);
+    return send(res, 200, { ok: true });
+  }
+  if ((m = p.match(/^\/api\/items\/(\d+)\/review$/)) && method === 'PUT') {
+    // l'admin decide sul parere di Claude: approva (con una nota facoltativa), non ora, o chiede una nuova valutazione
+    if (!user.is_admin) throw new HttpError(403, 'Solo per amministratori');
+    const it = getItemOr404(Number(m[1]), user);
+    if (it.type !== 'proposta') throw new HttpError(400, 'Non è una proposta');
+    const b = await readBody(req);
+    const row = db.prepare('SELECT state FROM proposal_ai WHERE item_id = ?').get(it.id) || { state: 'pending' };
+    if (b.action === 'approve') {
+      if (!['reviewed', 'failed'].includes(row.state)) throw new HttpError(400, 'Non c\'è un parere da approvare');
+      setReview(it.id, { state: 'approved', admin_note: str(b.note, 1000), summary: '' });
+    } else if (b.action === 'decline') {
+      if (!['pending', 'reviewed', 'failed'].includes(row.state)) throw new HttpError(400, 'Non si può rifiutare adesso');
+      setReview(it.id, { state: 'declined' });
+    } else if (b.action === 'reevaluate') {
+      if (!['reviewed', 'failed', 'declined'].includes(row.state)) throw new HttpError(400, 'Non si può rivalutare adesso');
+      setReview(it.id, { state: 'pending', parere: '', summary: '', branch: '' });
+    } else throw new HttpError(400, 'Azione non valida');
     return send(res, 200, { ok: true });
   }
   if ((m = p.match(/^\/api\/items\/(\d+)\/nudge$/)) && method === 'POST') {

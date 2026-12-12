@@ -10,6 +10,12 @@ const TYPES = {
     label: 'Eventi', one: 'Evento', icon: '🎉', dated: true, hint: 'Cinema, pranzi e cene, feste, gite…',
     rsvp: true, kinds: true, fields: ['date', 'time', 'place', 'url', 'notes'],
   },
+  sondaggio: {
+    label: 'Sondaggi', one: 'Sondaggio', icon: '📊', hint: 'Decidiamo insieme (anche più risposte)',
+    poll: true, doneLabel: 'Chiuso', todoLabel: 'Aperti', defaultFilter: 'todo', by: 'Creato da',
+    labels: { date: 'Chiude il (facoltativo)', time: 'Alle ore (facoltativo)', notes: 'Dettagli' },
+    fields: ['date', 'time', 'notes'],
+  },
   colletta: {
     label: 'Raccolte fondi', one: 'Raccolta fondi', icon: '💰', hint: 'Quanto a testa per un evento o un regalo',
     fund: true, doneLabel: 'Chiusa', todoLabel: 'Aperte', defaultFilter: 'todo', by: 'Organizza',
@@ -33,6 +39,12 @@ const TYPES = {
     like: 'Lo voglio vedere', doneLabel: 'Visto', todoLabel: 'Da vedere', defaultFilter: 'todo', by: 'Consigliato da',
     fields: ['tipo', 'piattaforma', 'url', 'notes'],
   },
+  proposta: {
+    label: 'Proposte', one: 'Proposta', icon: '🚀', hint: 'Una funzione che vorresti nell’app',
+    like: 'La voglio anch’io', doneLabel: 'Fatta', todoLabel: 'Da fare', doneFilter: 'Chiuse', defaultFilter: 'todo', adminDone: true, by: 'Proposta da',
+    labels: { title: 'Cosa vorresti?', notes: 'Spiegami meglio (a cosa serve, come la immagini…)' },
+    fields: ['notes'], adminFields: ['stato'],
+  },
   altro: {
     label: 'Altro', one: 'Idea', icon: '💡', hint: 'Tutto il resto',
     like: 'Mi piace', fields: ['date', 'url', 'notes'],
@@ -53,6 +65,7 @@ const FIELD = {
   procedimento: { label: 'Procedimento', input: 'textarea', extra: true },
   tipo: { label: 'Cos’è?', input: 'select', extra: true, options: () => ['Film', 'Serie TV', 'Documentario', 'Altro'] },
   piattaforma: { label: 'Dove si guarda (facoltativo)', input: 'text', extra: true, ph: 'es. Netflix, Prime', list: ['Netflix', 'Prime Video', 'Disney+', 'Sky', 'NOW', 'Apple TV+', 'RaiPlay', 'YouTube'] },
+  stato: { label: 'Stato (solo admin)', input: 'select', extra: true, options: () => ['In valutazione', 'Pianificata', 'Scartata'] },
   quota: { label: 'Quota a testa (€)', input: 'number', extra: true, ph: 'es. 12,50', step: '0.01', min: '0.01' },
   event_id: { label: 'Per quale evento? (facoltativo)', input: 'select', extra: true, options: () => eventChoices() },
 };
@@ -291,6 +304,18 @@ window.addEventListener('resize', syncViewport);
 // Per annunciare qualcosa di nuovo: aggiungi una voce IN CIMA all'elenco (id crescente: la data, poi '.2', '.3'… max 9 al giorno).
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
+  {
+    id: '2026-12-12.2',
+    items: [
+      ['🚀', 'Proposte per l’app', 'Hai un’idea per migliorare Bauswi? Scrivila nella nuova tab Proposte: gli altri possono appoggiarla con 👍 e noi le valutiamo una a una.'],
+    ],
+  },
+  {
+    id: '2026-12-12',
+    items: [
+      ['📊', 'Sondaggi', 'Crea un sondaggio con le risposte che vuoi, anche a scelta multipla e con una scadenza. Tutti ricevono una notifica e vedono chi ha votato cosa. In home trovi “Da votare”.'],
+    ],
+  },
   {
     id: '2026-12-11.3',
     items: [
@@ -628,6 +653,8 @@ function upcoming() {
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 }
 // raccolte fondi aperte in cui devo ancora versare la quota
+// sondaggi aperti a cui non ho ancora risposto
+const toVote = () => state.items.filter((i) => i.type === 'sondaggio' && !i.poll.closed && !i.poll.options.some((o) => o.votes.some((v) => v.user_id === state.user.id)));
 const toPay = () => state.items.filter((i) => i.type === 'colletta' && !i.done && i.fund?.payers.some((p) => p.user_id === state.user.id && !p.paid));
 // Riga compatta (solo titolo e tipo): al tocco si apre la scheda completa
 function compactRow(it, list) {
@@ -645,7 +672,7 @@ function compactRow(it, list) {
   },
   h('span', { class: 'row-ic', 'aria-hidden': 'true' }, iconOf(it)),
   h('span', { class: 'row-title' }, it.title),
-  it.date ? h('span', { class: 'row-date' }, (it.type === 'colletta' ? '⏳' : '') + shortDate(it.date)) : null,
+  it.date ? h('span', { class: 'row-date' }, (it.type === 'colletta' || it.type === 'sondaggio' ? '⏳' : '') + shortDate(it.date)) : null,
   h('span', { class: 'row-type' }, labelOf(it)),
   h('span', { class: 'row-chev', 'aria-hidden': 'true' }, '▾'));
   function fill() {
@@ -666,12 +693,17 @@ function homeView() {
     frag.append(h('h2', { class: 'section' }, '💰 Da pagare'));
     frag.append(h('div', { class: 'list compact' }, due.map((i) => compactRow(i, 'd'))));
   }
+  const vote = toVote();
+  if (vote.length) {
+    frag.append(h('h2', { class: 'section' }, '🗳 Da votare'));
+    frag.append(h('div', { class: 'list compact' }, vote.map((i) => compactRow(i, 'v'))));
+  }
   const up = upcoming().slice(0, 6);
   frag.append(h('h2', { class: 'section' }, '📅 Prossimi appuntamenti'));
   frag.append(up.length ? h('div', { class: 'list compact' }, up.map((i) => compactRow(i, 'u'))) : h('div', { class: 'empty' }, 'Niente in programma. Organizza qualcosa! 🎉'));
 
-  const shown = new Set([...up, ...due].map((i) => i.id));
-  const recent = state.items.filter((i) => !shown.has(i.id)).slice(0, 8); // senza ripetere quelli già sopra
+  const shown = new Set([...up, ...due, ...vote].map((i) => i.id));
+  const recent = state.items.filter((i) => !shown.has(i.id) && i.type !== 'proposta').slice(0, 8); // senza ripetere quelli già sopra
   frag.append(h('h2', { class: 'section' }, '🆕 Ultime novità'));
   frag.append(recent.length ? h('div', { class: 'list compact' }, recent.map((i) => compactRow(i, 'r'))) : h('div', { class: 'empty' }, 'Ancora nessun contenuto: aggiungi il primo!'));
   return frag;
@@ -684,7 +716,8 @@ function listView(type) {
   const setF = (v) => { state.filter[type] = v; render(); };
   const chips = T.dated
     ? [['next', 'Prossimi'], ['past', 'Passati'], ['all', 'Tutti']]
-    : T.doneLabel ? [['all', 'Tutti'], ['todo', T.todoLabel || 'Da fare'], ['done', T.doneLabel]] : [];
+    : T.doneLabel ? [['all', 'Tutti'], ['todo', T.todoLabel || 'Da fare'], ['done', T.doneFilter || T.doneLabel]] : [];
+  const closed = (i) => i.done || (T.adminDone && i.extra.stato === 'Scartata'); // una proposta scartata è chiusa come una fatta
   const search = h('input', {
     type: 'text', placeholder: 'Cerca…', value: state.search, 'aria-label': 'Cerca',
     oninput: (e) => { state.search = e.target.value; renderList(); },
@@ -704,9 +737,9 @@ function listView(type) {
       if (f === 'past') items = items.filter((i) => i.date && i.date < t);
       items.sort((a, b) => f === 'past' ? (b.date + b.time).localeCompare(a.date + a.time) : (a.date || '9').concat(a.time).localeCompare((b.date || '9').concat(b.time)));
     } else {
-      if (f === 'todo') items = items.filter((i) => !i.done);
-      if (f === 'done') items = items.filter((i) => i.done);
-      items.sort((a, b) => a.done - b.done); // quelli già fatti/visti in fondo (l'ordine resta dal più recente)
+      if (f === 'todo') items = items.filter((i) => !closed(i));
+      if (f === 'done') items = items.filter(closed);
+      items.sort((a, b) => closed(a) - closed(b)); // quelli già fatti/visti in fondo (l'ordine resta dal più recente)
     }
     if (q) items = items.filter((i) => [i.title, i.notes, i.place, i.author, ...Object.values(i.extra)].join(' ').toLowerCase().includes(q));
     listBox.replaceChildren(items.length
@@ -768,6 +801,70 @@ function fundBox(it) {
   return box;
 }
 
+// ---------- Sondaggio: risposte, voti, chi ha votato cosa ----------
+function pollBox(it) {
+  const me = state.user, P = it.poll;
+  const total = new Set(P.options.flatMap((o) => o.votes.map((v) => v.user_id))).size;
+  const mine = new Set(P.options.filter((o) => o.votes.some((v) => v.user_id === me.id)).map((o) => o.id));
+  const max = Math.max(0, ...P.options.map((o) => o.votes.length));
+  const vote = async (id) => {
+    let sel = new Set(mine);
+    if (P.multi) { sel.has(id) ? sel.delete(id) : sel.add(id); } else sel = sel.has(id) ? new Set() : new Set([id]);
+    try { await api('PUT', `/api/items/${it.id}/vote`, { option_ids: [...sel] }); await refresh(); } catch (e) { toast(e.message); refresh(); }
+  };
+  const box = h('div', { class: 'poll' }, h('p', { class: 'muted poll-note' }, P.closed ? '🔒 Sondaggio chiuso' : P.multi ? 'Puoi scegliere più risposte' : 'Scegli una risposta'));
+  for (const o of P.options) {
+    const n = o.votes.length, on = mine.has(o.id);
+    const bar = h('span', { class: 'poll-bar', 'aria-hidden': 'true' });
+    bar.style.width = (total ? Math.round((n / total) * 100) : 0) + '%';
+    box.append(h('div', { class: 'poll-opt' + (on ? ' on' : '') + (P.closed && n === max && n > 0 ? ' win' : '') },
+      h('button', { class: 'poll-btn', type: 'button', disabled: P.closed, 'aria-pressed': on, onclick: () => vote(o.id) },
+        bar,
+        h('span', { class: 'poll-mark', 'aria-hidden': 'true' }, P.multi ? (on ? '☑' : '☐') : (on ? '◉' : '○')),
+        h('span', { class: 'poll-text' }, o.text),
+        h('span', { class: 'poll-n' }, n ? String(n) : '')),
+      n ? h('div', { class: 'poll-who' }, o.votes.map((v) => v.name).join(', ')) : null));
+  }
+  box.append(h('p', { class: 'muted poll-note' }, total ? `${total} ${total === 1 ? 'persona ha votato' : 'persone hanno votato'}` : 'Nessun voto ancora'));
+  return box;
+}
+
+// ---------- Proposta: parere di Claude e OK dell'admin (solo admin) ----------
+function reviewBox(it) {
+  const R = it.review;
+  const act = async (action, extra = {}) => {
+    try { await api('PUT', `/api/items/${it.id}/review`, { action, ...extra }); await refresh(); } catch (e) { toast(e.message); }
+  };
+  const box = h('div', { class: 'review' }, h('b', { class: 'review-h' }, '🤖 Claude (solo admin)'));
+  const msg = (t) => box.append(h('p', { class: 'muted review-note' }, t));
+  const btn = (label, fn, cls = '') => h('button', { class: 'btn small ' + cls, type: 'button', onclick: fn }, label);
+  if (R.state === 'pending') {
+    msg('In coda: Claude leggerà la proposta entro pochi minuti e scriverà un parere.');
+    box.append(h('div', { class: 'review-actions' }, btn('Non serve', () => act('decline'), 'ghost')));
+  } else if (R.state === 'reviewing') msg('Claude la sta leggendo…');
+  else if (R.state === 'reviewed' || R.state === 'failed') {
+    if (R.state === 'failed') box.append(h('p', { class: 'review-fail' }, '⚠️ Implementazione non riuscita: ' + (R.summary || 'errore sconosciuto')));
+    if (R.parere) box.append(h('p', { class: 'review-text' }, (R.effort ? `Lavoro ${R.effort}. ` : '') + R.parere));
+    const note = h('textarea', { placeholder: 'Nota per Claude (facoltativa): “sì, ma senza…”, “solo per gli admin”…', maxlength: 1000, 'aria-label': 'Nota per Claude' });
+    box.append(note, h('div', { class: 'review-actions' },
+      btn(R.state === 'failed' ? '🔁 Riprova' : '✅ Approva: implementala', () => act('approve', { note: note.value })),
+      btn('Non ora', () => act('decline'), 'ghost'),
+      btn('Rivaluta', () => act('reevaluate'), 'ghost')));
+  } else if (R.state === 'approved') {
+    msg('✅ Approvata. Claude la prepara entro pochi minuti, su una copia di prova: nulla va online da solo.');
+    if (R.note) box.append(h('p', { class: 'review-text' }, 'Tua nota: ' + R.note));
+  } else if (R.state === 'implementing') msg('🛠 Claude ci sta lavorando…');
+  else if (R.state === 'implemented') {
+    box.append(h('p', { class: 'review-text' }, '🛠 Pronta in anteprima' + (R.branch ? ` (ramo ${R.branch})` : '') + '. ' + (R.summary || '')),
+      h('p', { class: 'muted review-note' }, `Per metterla online, in una sessione con Claude scrivi: “rilascia ${R.branch || '#' + it.id}”. Prima la rivede e prova.`),
+      h('div', { class: 'review-actions' }, btn('Rivaluta', () => act('reevaluate'), 'ghost')));
+  } else if (R.state === 'declined') {
+    msg('Non approvata.');
+    box.append(h('div', { class: 'review-actions' }, btn('Rivaluta', () => act('reevaluate'), 'ghost')));
+  }
+  return box;
+}
+
 // ---------- Scheda ----------
 function card(it, opts = {}) {
   const T = TYPES[it.type];
@@ -777,7 +874,7 @@ function card(it, opts = {}) {
   const past = isEventLike(it) && it.date && it.date < today();
   const meta = [];
   if (it.type === 'evento' && it.extra.kind && it.extra.kind !== 'Altro') meta.push(h('span', {}, `${kindIcon(it.extra.kind)} ${it.extra.kind}`));
-  if (it.date) meta.push(h('span', {}, (T.fund ? '⏳ Entro il ' + fmtDate(it.date) : '🗓 ' + fmtDate(it.date, it.time))));
+  if (it.date) meta.push(h('span', {}, T.fund ? '⏳ Entro il ' + fmtDate(it.date) : T.poll ? '⏳ Chiude ' + fmtDate(it.date, it.time) : '🗓 ' + fmtDate(it.date, it.time)));
   if (it.place) meta.push(h('span', {}, '📍 ' + it.place));
   if (it.extra.cucina) meta.push(h('span', {}, '🍴 ' + it.extra.cucina));
   if (it.extra.tipo) meta.push(h('span', {}, '🎞 ' + it.extra.tipo));
@@ -785,7 +882,7 @@ function card(it, opts = {}) {
   const linked = T.fund && it.extra.event_id ? state.items.find((i) => i.type === 'evento' && String(i.id) === it.extra.event_id) : null;
   if (linked) meta.push(h('span', {}, `${iconOf(linked)} ${linked.title}${linked.date ? ' · ' + fmtDate(linked.date) : ''}`));
   const link = safeUrl(it.url);
-  const badges = [it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null];
+  const badges = [it.extra.stato ? h('span', { class: 'badge' }, it.extra.stato) : null, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null, it.poll?.closed && !it.done ? h('span', { class: 'badge' }, 'Chiuso') : null];
 
   const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
     h('div', { class: 'card-head' },
@@ -795,7 +892,9 @@ function card(it, opts = {}) {
         meta.length || (opts.hideTitle && badges.some(Boolean)) ? h('div', { class: 'meta' }, opts.hideTitle ? badges : null, meta) : null),
       canEdit ? h('button', { class: 'menu-btn', 'aria-label': 'Modifica', title: 'Modifica', onclick: () => itemModal(it.type, it) }, '✏️') : null),
     T.fund && it.fund ? fundBox(it) : null,
+    T.poll && it.poll ? pollBox(it) : null,
     it.notes ? h('p', { class: 'notes' }, it.notes) : null,
+    it.review && !it.done ? reviewBox(it) : null,
     it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
     it.extra.procedimento ? h('div', { class: 'extra' }, h('b', {}, 'Procedimento'), h('div', {}, it.extra.procedimento)) : null,
     link ? h('p', { class: 'notes' }, h('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, '🔗 ' + hostOf(link))) : null);
@@ -817,7 +916,7 @@ function card(it, opts = {}) {
     const on = likes.some((r) => r.user_id === me.id);
     actions.append(h('button', { class: 'chip' + (on ? ' on' : ''), onclick: () => react('like'), 'aria-pressed': on }, `👍 ${T.like}${likes.length ? ' · ' + likes.length : ''}`));
   }
-  if (T.doneLabel && (!T.fund || canEdit)) { // la raccolta fondi la chiude solo chi l'ha creata
+  if (T.doneLabel && (T.adminDone ? me.is_admin : (!(T.fund || T.poll) || canEdit))) { // raccolta fondi e sondaggio li chiude solo chi li ha creati
     actions.append(h('button', {
       class: 'chip' + (it.done ? ' on-ok' : ''), 'aria-pressed': it.done,
       onclick: async () => { try { await api('PUT', `/api/items/${it.id}/done`, { done: !it.done }); await refresh(); } catch (e) { toast(e.message); } },
@@ -899,9 +998,9 @@ function itemModal(type, existing, prefill) {
   const inputs = {};
   const err = h('div', { class: 'error hidden', role: 'alert' });
   const rows = [];
-  for (const key of ['title', ...T.fields]) {
+  for (const key of ['title', ...T.fields, ...(state.user.is_admin ? T.adminFields || [] : [])]) {
     const F = key === 'title'
-      ? { label: type === 'colletta' ? 'Per cosa?' : 'Titolo', input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : type === 'colletta' ? 'es. Regalo per Marco, Cena di sabato' : '' }
+      ? { label: T.labels?.title || (type === 'colletta' ? 'Per cosa?' : type === 'sondaggio' ? 'Domanda' : 'Titolo'), input: 'text', ph: type === 'ricetta' ? 'es. Carbonara della nonna' : type === 'colletta' ? 'es. Regalo per Marco, Cena di sabato' : type === 'sondaggio' ? 'es. Dove andiamo sabato sera?' : type === 'proposta' ? 'es. Calendario con tutti gli eventi' : '' }
       : { ...FIELD[key], label: T.labels?.[key] || FIELD[key].label };
     const src = existing || prefill?.values;
     const val = key === 'title' ? src?.title : F.extra ? src?.extra?.[key] : src?.[key];
@@ -937,6 +1036,31 @@ function itemModal(type, existing, prefill) {
     const [k, node] = rows[i];
     if (k === 'date' && rows[i + 1]?.[0] === 'time') { body.push(h('div', { class: 'row' }, node, rows[i + 1][1])); i++; } else body.push(node);
   }
+  // sondaggio: le risposte (da 2 a 10) e se se ne può scegliere più di una
+  let pollOpts = null, multiBox = null;
+  if (T.poll) {
+    pollOpts = [];
+    const list = h('div', { class: 'poll-edit' });
+    const addBtn = h('button', { class: 'btn small soft', type: 'button' }, '＋ Aggiungi una risposta');
+    const sync = () => {
+      addBtn.classList.toggle('hidden', pollOpts.length >= 10);
+      pollOpts.forEach((o) => o.rm.classList.toggle('hidden', pollOpts.length <= 2));
+    };
+    const addOpt = (text = '', id = null) => {
+      const el = h('input', { type: 'text', maxlength: 100, placeholder: `Risposta ${pollOpts.length + 1}`, value: text, 'aria-label': 'Risposta' });
+      const rm = h('button', { class: 'menu-btn', type: 'button', 'aria-label': 'Togli questa risposta', onclick: () => { pollOpts.splice(pollOpts.findIndex((x) => x.el === el), 1); row.remove(); sync(); } }, '✕');
+      const row = h('div', { class: 'poll-edit-row' }, el, rm);
+      pollOpts.push({ id, el, rm });
+      list.append(row); sync();
+      return el;
+    };
+    addBtn.onclick = () => addOpt().focus();
+    const start = existing?.poll?.options || [];
+    if (start.length) start.forEach((o) => addOpt(o.text, o.id)); else { addOpt(); addOpt(); }
+    multiBox = h('input', { type: 'checkbox', id: 'f-multi', checked: existing ? !!existing.poll?.multi : false });
+    body.splice(1, 0, h('div', {}, h('label', {}, 'Risposte possibili'), list, addBtn,
+      h('label', { class: 'check', for: 'f-multi' }, multiBox, 'Si possono scegliere più risposte')));
+  }
   // raccolta fondi: chi escludere (non la vedrà e non dovrà versare)
   let exclBox = null;
   const excluded = new Set((existing?.fund?.excluded || []).map((e) => e.user_id));
@@ -953,7 +1077,7 @@ function itemModal(type, existing, prefill) {
     }).catch((e) => { exclBox.replaceChildren(h('small', { class: 'error' }, e.message)); });
   }
   let doneBox = null;
-  if (T.doneLabel) {
+  if (T.doneLabel && (!T.adminDone || state.user.is_admin)) {
     doneBox = h('input', { type: 'checkbox', id: 'f-done', checked: !!existing?.done });
     body.push(h('label', { class: 'check', for: 'f-done' }, doneBox, `Già ${T.doneLabel.toLowerCase()}`));
   }
@@ -968,6 +1092,7 @@ function itemModal(type, existing, prefill) {
         if (k === 'title' || !FIELD[k]?.extra) payload[k] = el.value; else payload.extra[k] = el.value;
       }
       if (T.kinds) payload.extra.kind = kind || 'Altro';
+      if (T.poll) { payload.options = pollOpts.map((o) => ({ id: o.id, text: o.el.value })); payload.extra.multi = multiBox.checked ? '1' : ''; }
       if (T.fund && exclBox) { // se l'elenco persone non si è caricato non tocco gli esclusi
         const boxes = [...exclBox.querySelectorAll('input[data-uid]')];
         if (boxes.length) payload.excluded = boxes.filter((b) => b.checked).map((b) => Number(b.dataset.uid));
