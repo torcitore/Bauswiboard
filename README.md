@@ -47,6 +47,9 @@ i messaggi della chat (tutte disattivabili una per una). Su iPhone vanno attivat
 Sono Web Push con chiavi VAPID generate al primo avvio in `data/vapid.json` (non perderle, o i dispositivi vanno ri-iscritti).
 Per provare senza inviare: `PUSH_DRY_RUN=1`.
 
+Toccando una notifica si apre la scheda di cui parla, messa in evidenza (per i commenti, con i commenti aperti); chat e riepilogo della domenica aprono la chat e la Home.
+L'app aperta si aggiorna da sola: ogni 30 secondi, cambiando sezione e appena ci si torna sopra (senza chiuderla).
+
 ## Chat
 💬 Chat (nella barra in basso), con un aspetto stile WhatsApp: solo messaggi, restano gli ultimi 1000. Tenendo premuto un messaggio (o tasto destro) si può trasformarlo
 in evento: il messaggio poi mostra il link alla scheda creata.

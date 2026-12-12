@@ -18,14 +18,16 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const target = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href;
+  const tap = { type: 'notifica', url: target, at: Date.now() };
   event.waitUntil((async () => {
+    // Su iPhone navigate() e openWindow() a volte perdono l'indirizzo: lo lascio anche qui, l'app lo legge quando torna davanti.
+    try { await (await caches.open('bauswi-notifica')).put('/notifica-toccata', new Response(JSON.stringify(tap))); } catch {}
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const c of all) {
-      if (new URL(c.url).origin === self.location.origin) {
-        await c.focus();
-        if ('navigate' in c) { try { await c.navigate(target); } catch {} }
-        return;
-      }
+    const open = all.find((c) => new URL(c.url).origin === self.location.origin);
+    if (open) { // app già aperta: ci pensa lei ad andare alla scheda, senza ricaricare
+      try { await open.focus(); } catch {}
+      open.postMessage(tap);
+      return;
     }
     await self.clients.openWindow(target);
   })());

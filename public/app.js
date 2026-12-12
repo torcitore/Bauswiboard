@@ -98,7 +98,9 @@ function datePollOf(ev) {
   return polls.find((p) => !p.poll.closed) || polls[0];
 }
 
-const state = { expanded: new Set(), user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
+const isClosed = (i) => i.done || (!!TYPES[i.type].adminDone && i.extra.stato === 'Scartata'); // una proposta scartata è chiusa come una fatta
+
+const state = { focus: null, expanded: new Set(), user: null, items: [], chatLast: 0, chat: { msgs: [], draft: '' }, route: 'home', search: '', filter: {}, openComments: new Set(), busy: false };
 const app = document.getElementById('app');
 
 // ---------- Utilità ----------
@@ -158,6 +160,70 @@ async function loadItems() {
 }
 async function refresh() {
   try { await loadItems(); render(); } catch (e) { toast(e.message); }
+}
+const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');
+// aggiornamento automatico, senza disturbare: niente se c'è una finestra aperta o si sta scrivendo
+async function autoRefresh() {
+  if (!state.user || document.hidden || document.querySelector('.overlay') || typing()) return;
+  const before = JSON.stringify([state.items, state.chatLast]);
+  try { await loadItems(); } catch { return; }
+  // ridisegno solo se è cambiato qualcosa (o se ci sono commenti aperti, da ricaricare)
+  if (state.route !== 'chat' && (state.openComments.size || before !== JSON.stringify([state.items, state.chatLast]))) render();
+}
+
+// ---------- Indirizzi: #/sezione, #/sezione/id, #/sezione/id/commenti (le notifiche portano alla singola scheda) ----------
+function parseHash() {
+  const [r, id, sub] = (location.hash.slice(2) || 'home').split('/');
+  return { route: r === 'pranzo_cena' ? 'evento' : r || 'home', id: Number(id) || 0, comments: sub === 'commenti' }; // pranzo_cena: vecchi link
+}
+async function openHash() {
+  const hash = location.hash;
+  const { route, id, comments } = parseHash();
+  state.route = route; state.search = ''; state.focus = null;
+  window.scrollTo(0, 0);
+  render();
+  if (!id || !state.user) return; // senza accesso l'indirizzo resta: ci si va dopo il login
+  let fresh = true;
+  try { await loadItems(); } catch (e) { if (!state.user) return; fresh = false; toast(e.message); }
+  if (location.hash !== hash) return; // nel frattempo si è andati altrove
+  history.replaceState(null, '', '#/' + route); // così la stessa notifica funziona anche la volta dopo
+  const it = state.items.find((i) => i.id === id && i.type === route);
+  if (!it) { render(); if (fresh) toast('Non c’è più: forse è stato eliminato'); return; }
+  // la scheda non deve restare nascosta dai filtri
+  state.kindFilter = '';
+  const hidden = TYPES[route].dated ? !!it.date && it.date < today() : TYPES[route].defaultFilter === 'todo' && isClosed(it);
+  state.filter[route] = hidden ? 'all' : '';
+  state.openComments.clear();
+  if (comments) state.openComments.add(id);
+  const focus = state.focus = { id, comments };
+  render();
+  app.querySelector(`article[data-id="${id}"]`)?.scrollIntoView({ block: 'start' });
+  setTimeout(() => {
+    if (state.focus !== focus) return;
+    state.focus = null;
+    app.querySelector('.card.focus')?.classList.remove('focus');
+  }, 4000);
+}
+
+// Notifica toccata: l'indirizzo arriva dal service worker (messaggio, o appunto lasciato in cache)
+let lastTap = 0;
+function openNotification(tap, starting) {
+  if (!tap?.url || !(tap.at > lastTap) || Date.now() - tap.at > 2 * 60e3) return;
+  lastTap = tap.at;
+  const hash = new URL(tap.url, location.origin).hash || '#/home';
+  if (starting) return history.replaceState(null, '', hash);
+  // chiudo menu e finestre, ma non un modulo che si sta compilando
+  document.querySelectorAll('.overlay:not(.entry-overlay):not(.keep-overlay)').forEach((o) => o.remove());
+  if (location.hash === hash) openHash(); else location.hash = hash;
+}
+async function takeNotification(starting) {
+  try {
+    const cache = await caches.open('bauswi-notifica');
+    const res = await cache.match('/notifica-toccata');
+    if (!res) return;
+    await cache.delete('/notifica-toccata');
+    openNotification(await res.json(), starting);
+  } catch {}
 }
 
 // ---------- Notifiche push ----------
@@ -321,6 +387,12 @@ window.addEventListener('resize', syncViewport);
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
   {
+    id: '2026-12-12.8',
+    items: [
+      ['🎯', 'Dalla notifica alla scheda', 'Toccando una notifica si apre proprio l’evento, il sondaggio o la raccolta di cui parla (con i commenti, se è un commento). E tornando sull’app i contenuti si aggiornano subito, senza chiuderla.'],
+    ],
+  },
+  {
     id: '2026-12-12.7',
     items: [
       ['🖼', 'Disegni nelle proposte', 'Quando scrivi una proposta puoi allegare fino a 4 disegni, schizzi o screenshot: foto dal telefono o file. Toccali per ingrandirli.'],
@@ -399,11 +471,10 @@ function maybeShowNews() {
     h('ul', { class: 'news' }, fresh.flatMap((n) => n.items).map(([ic, t, d]) => h('li', {},
       h('span', { class: 'news-ic', 'aria-hidden': 'true' }, ic), h('div', {}, h('b', {}, t), h('p', {}, d))))),
     h('div', { class: 'modal-actions' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Ok, capito')),
-  ]);
+  ], 'keep'); // toccando una notifica non si chiude
 }
 
 // ---------- Avvio ----------
-const routeFromHash = () => { const r = location.hash.slice(2) || 'home'; return r === 'pranzo_cena' ? 'evento' : r; }; // vecchi link ai pranzi/cene
 async function boot() {
   try {
     const { user } = await api('GET', '/api/me');
@@ -411,16 +482,29 @@ async function boot() {
     await loadItems();
     syncPush();
   } catch { state.user = null; }
-  window.addEventListener('hashchange', () => { state.route = routeFromHash(); state.search = ''; window.scrollTo(0, 0); render(); });
-  state.route = routeFromHash();
-  render();
+  window.addEventListener('hashchange', () => {
+    const { id } = parseHash();
+    openHash();
+    if (!id) autoRefresh(); // cambiando sezione si vedono subito le novità
+  });
+  await takeNotification(true);
+  await openHash();
   maybeShowNews();
-  setInterval(() => {
-    if (!state.user || document.hidden || document.querySelector('.overlay')) return;
-    const a = document.activeElement;
-    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
-    loadItems().then(() => { if (state.route !== 'chat') render(); }).catch(() => {});
-  }, 30000);
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'notifica') openNotification(e.data); });
+  navigator.serviceWorker?.startMessages();
+  // tornando sull'app (senza chiuderla) si aggiorna subito
+  let woke = 0;
+  const wake = () => {
+    if (document.hidden) return;
+    takeNotification();
+    setTimeout(takeNotification, 1000); // a volte l'app torna davanti prima che il service worker abbia scritto
+    if (Date.now() - woke < 2000) return; // più eventi insieme: aggiorno una volta
+    woke = Date.now();
+    autoRefresh();
+  };
+  document.addEventListener('visibilitychange', wake);
+  for (const ev of ['pageshow', 'focus', 'online']) window.addEventListener(ev, wake);
+  setInterval(autoRefresh, 30000);
 }
 
 // ---------- Render ----------
@@ -445,7 +529,7 @@ function loginView() {
         const { user: u } = await api('POST', '/api/login', { username: user.value, password: pass.value });
         state.user = u;
         await loadItems();
-        render();
+        await openHash();
         syncPush();
         maybeShowNews();
       } catch (ex) {
@@ -783,7 +867,6 @@ function listView(type) {
   const chips = T.dated
     ? [['next', 'Prossimi'], ['past', 'Passati'], ['all', 'Tutti']]
     : T.doneLabel ? [['all', 'Tutti'], ['todo', T.todoLabel || 'Da fare'], ['done', T.doneFilter || T.doneLabel]] : [];
-  const closed = (i) => i.done || (T.adminDone && i.extra.stato === 'Scartata'); // una proposta scartata è chiusa come una fatta
   const search = h('input', {
     type: 'text', placeholder: 'Cerca…', value: state.search, 'aria-label': 'Cerca',
     oninput: (e) => { state.search = e.target.value; renderList(); },
@@ -803,9 +886,9 @@ function listView(type) {
       if (f === 'past') items = items.filter((i) => i.date && i.date < t);
       items.sort((a, b) => f === 'past' ? (b.date + b.time).localeCompare(a.date + a.time) : (a.date || '9').concat(a.time).localeCompare((b.date || '9').concat(b.time)));
     } else {
-      if (f === 'todo') items = items.filter((i) => !closed(i));
-      if (f === 'done') items = items.filter(closed);
-      items.sort((a, b) => closed(a) - closed(b)); // quelli già fatti/visti in fondo (l'ordine resta dal più recente)
+      if (f === 'todo') items = items.filter((i) => !isClosed(i));
+      if (f === 'done') items = items.filter(isClosed);
+      items.sort((a, b) => isClosed(a) - isClosed(b)); // quelli già fatti/visti in fondo (l'ordine resta dal più recente)
     }
     if (q) items = items.filter((i) => [i.title, i.notes, i.place, i.author, ...Object.values(i.extra)].join(' ').toLowerCase().includes(q));
     listBox.replaceChildren(items.length
@@ -961,7 +1044,7 @@ function card(it, opts = {}) {
   const link = safeUrl(it.url);
   const badges = [planning ? h('span', { class: 'badge' }, 'Da organizzare') : null, it.extra.stato ? h('span', { class: 'badge' }, it.extra.stato) : null, it.done && T.doneLabel ? h('span', { class: 'badge ok' }, '✓ ' + T.doneLabel) : null, past ? h('span', { class: 'badge' }, 'passato') : null, it.poll?.closed && !it.done ? h('span', { class: 'badge' }, 'Chiuso') : null];
 
-  const el = h('article', { class: 'card' + (it.done ? ' done' : '') },
+  const el = h('article', { class: 'card' + (it.done ? ' done' : '') + (state.focus?.id === it.id ? ' focus' : ''), 'data-id': it.id },
     h('div', { class: 'card-head' },
       opts.hideTitle ? null : h('div', { class: 'card-ic', 'aria-hidden': 'true' }, iconOf(it)),
       h('div', { class: 'card-title' },
@@ -1064,6 +1147,10 @@ function commentsBox(it) {
             ? h('button', { class: 'menu-btn', 'aria-label': 'Elimina commento', onclick: async () => { try { await api('DELETE', `/api/comments/${c.id}`); await refresh(); } catch (ex) { toast(ex.message); } } }, '🗑')
             : null)),
         form);
+      if (state.focus?.comments && state.focus.id === it.id && box.isConnected) { // arrivo da una notifica di commento
+        state.focus.comments = false;
+        box.scrollIntoView({ block: 'end' });
+      }
     } catch (e) { box.textContent = e.message; }
   };
   load();
@@ -1348,7 +1435,7 @@ function passwordModal(username, password, title) {
     h('div', { class: 'modal-actions' },
       h('button', { class: 'btn soft', onclick: async () => { try { await navigator.clipboard.writeText(full); toast('Copiato ✓'); } catch { toast('Seleziona e copia a mano'); } } }, '📋 Copia credenziali'),
       h('button', { class: 'btn', onclick: () => close() }, 'Fatto')),
-  ]);
+  ], 'keep'); // la password si vede una volta sola: toccando una notifica non si chiude
 }
 
 // ---------- Admin ----------

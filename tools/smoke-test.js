@@ -106,6 +106,16 @@ const freePort = () => new Promise((res) => { const s = net.createServer().liste
     ok((await user('DELETE', `/api/images/${im.j.id}`)).s === 200 && (await user.raw('GET', `/api/images/${im.j.id}`)).s === 404, 'immagine eliminata');
     ok((await up(list.j.items.find((i) => i.type === 'evento').id, PNG)).s === 400, 'le immagini si allegano solo alle proposte');
     ok((await user('POST', '/api/chat', { body: 'ciao' })).s === 201 && (await user('GET', '/api/chat')).j.messages.length === 1, 'chat');
+    // le notifiche portano alla singola scheda (iscrizione finta: con PUSH_DRY_RUN finiscono nel log)
+    const sub = { endpoint: 'https://web.push.apple.com/prova', keys: { p256dh: 'A'.repeat(87), auth: 'A'.repeat(22) } };
+    const subbed = await admin('POST', '/api/push/subscribe', sub);
+    ok(subbed.s < 300, `iscrizione alle notifiche (${subbed.s} ${subbed.j.error || ''})`);
+    const meal = await user('POST', '/api/items', { type: 'evento', title: 'Con notifica', date: day });
+    await admin('POST', `/api/items/${meal.j.id}/comments`, { body: 'io sì' }); // chi ha commentato riceve i commenti successivi
+    await user('POST', `/api/items/${meal.j.id}/comments`, { body: 'ci siete?' });
+    await new Promise((r) => setTimeout(r, 200));
+    ok(log.includes(`"/#/evento/${meal.j.id}"`), 'la notifica di un nuovo evento porta alla sua scheda');
+    ok(log.includes(`"/#/evento/${meal.j.id}/commenti"`), 'la notifica di un commento apre i commenti');
     ok((await user('GET', '/api/users')).s === 200, 'elenco utenti');
     ok((await user('GET', '/api/push/config')).s === 200, 'configurazione notifiche');
     ok((await fetch(BASE + '/api/bot/queue')).status === 404, 'accesso riservato chiuso senza chiave');

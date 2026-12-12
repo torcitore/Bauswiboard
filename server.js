@@ -618,8 +618,8 @@ function runReminders() {
     const when = it.date === todayIso ? 'Oggi' : it.date === tomorrowIso ? 'Domani' : prettyDate(it.date);
     const where = it.place ? ` · ${it.place}` : '';
     const payload = kind === 'h2'
-      ? { title: `⏰ Tra poco: ${clip(it.title, 60)}`, body: `Alle ${it.time}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` }
-      : { title: `📅 ${when}${it.time ? ' alle ' + it.time : ''}`, body: `${clip(it.title, 80)}${where}`, url: `/#/${it.type}`, tag: `rem-${it.id}` };
+      ? { title: `⏰ Tra poco: ${clip(it.title, 60)}`, body: `Alle ${it.time}${where}`, url: `/#/${it.type}/${it.id}`, tag: `rem-${it.id}` }
+      : { title: `📅 ${when}${it.time ? ' alle ' + it.time : ''}`, body: `${clip(it.title, 80)}${where}`, url: `/#/${it.type}/${it.id}`, tag: `rem-${it.id}` };
     const targets = [...people]
       .filter(([uid, v]) => (v === 'going' || v === 'maybe' || (uid === it.user_id && v !== 'no')) && !sent.includes(uid))
       .map(([uid]) => uid);
@@ -665,7 +665,7 @@ function runFundReminders() {
     if (!targets.length) continue;
     const q = euro(JSON.parse(it.extra).quota);
     notify(targets, 'reminders', {
-      title: `💰 ${title}`, body: `${clip(it.title, 70)} · ${q} a testa`, url: '/#/colletta', tag: `fund-${it.id}`,
+      title: `💰 ${title}`, body: `${clip(it.title, 70)} · ${q} a testa`, url: `/#/colletta/${it.id}`, tag: `fund-${it.id}`,
     });
     const mark = db.prepare('INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,?)');
     for (const uid of targets) mark.run(it.id, uid, kind);
@@ -689,7 +689,7 @@ function runPollReminders() {
     const when = it.date === localISO(now) ? 'oggi' : 'domani';
     notify(targets, 'reminders', {
       title: '📊 Non hai ancora votato', body: `${clip(it.title, 70)} · chiude ${when}${it.time ? ' alle ' + it.time : ''}`,
-      url: '/#/sondaggio', tag: `poll-${it.id}`,
+      url: `/#/sondaggio/${it.id}`, tag: `poll-${it.id}`,
     });
     const mark = db.prepare("INSERT OR IGNORE INTO reminders_sent (item_id, user_id, kind) VALUES (?,?,'p-d1')");
     for (const uid of targets) mark.run(it.id, uid);
@@ -725,7 +725,7 @@ async function handleBot(req, res, p, method) {
   const ok = BOT_TOKEN.length >= 32 && !req.headers['x-forwarded-for'] && tok.length === BOT_TOKEN.length &&
     crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(BOT_TOKEN));
   if (!ok) throw new HttpError(404, 'Non trovato');
-  const push = (title, body) => notify(adminIds(), 'new_item', { title, body, url: '/#/proposta', tag: 'proposal-ai' });
+  const push = (title, body) => notify(adminIds(), 'new_item', { title, body, url: `/#/proposta/${id}`, tag: 'proposal-ai' });
   if (p === '/api/bot/queue' && method === 'GET') {
     const now = Date.now();
     // lavori rimasti a metà (riavvio, errore): si rimettono in coda o si segnano falliti
@@ -877,7 +877,7 @@ async function handleApi(req, res, url) {
     notify(targets, 'new_item', {
       title: JSON.parse(extra).da_org ? '🧭 Da organizzare: ci stai?' : TYPES[b.type].push,
       body: `${user.display_name}: “${clip(f.title, 80)}”${f.date ? (isPoll ? ' · chiude ' : ' · ') + prettyDate(f.date) : ''}${quota}`,
-      url: `/#/${b.type}`, tag: `item-${id}`,
+      url: `/#/${b.type}/${id}`, tag: `item-${id}`,
     });
     return send(res, 201, { id });
   }
@@ -1027,7 +1027,7 @@ async function handleApi(req, res, url) {
     const q = euro(JSON.parse(it.extra).quota);
     notify(to, 'reminders', {
       title: `💰 ${user.display_name} ti ricorda la quota`,
-      body: `${clip(it.title, 70)} · ${q} a testa${it.date ? ' · entro ' + prettyDate(it.date) : ''}`, url: '/#/colletta', tag: `fund-${it.id}`,
+      body: `${clip(it.title, 70)} · ${q} a testa${it.date ? ' · entro ' + prettyDate(it.date) : ''}`, url: `/#/colletta/${it.id}`, tag: `fund-${it.id}`,
     });
     return send(res, 200, { to: to.length, reached: reachable(to, 'reminders') });
   }
@@ -1061,7 +1061,7 @@ async function handleApi(req, res, url) {
         .filter((uid) => uid !== user.id && canSee(it, uid));
       notify(others, 'comments', {
         title: `💬 ${user.display_name} ha commentato`, body: `“${clip(it.title, 50)}”: ${clip(body, 100)}`,
-        url: `/#/${it.type}`, tag: `comment-${it.id}`,
+        url: `/#/${it.type}/${it.id}/commenti`, tag: `comment-${it.id}`,
       });
       return send(res, 201, { ok: true });
     }

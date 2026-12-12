@@ -126,6 +126,8 @@ h2.section { font-size: 1.1rem; margin: 26px 0 10px; }
 .list { display: grid; gap: 12px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow); }
 .card.done { opacity: .78; }
+.card { scroll-margin: calc(80px + env(safe-area-inset-top)) 0 96px; }
+.card.focus { outline: 3px solid var(--gold); outline-offset: 2px; opacity: 1; } /* aperta da una notifica */
 .card-head { display: flex; gap: 10px; align-items: flex-start; }
 .card-ic { font-size: 1.5rem; line-height: 1.2; }
 .card-title { flex: 1; min-width: 0; }
@@ -152,7 +154,7 @@ h2.section { font-size: 1.1rem; margin: 26px 0 10px; }
 .filters input[type=text] { flex: 1; min-width: 140px; }
 
 /* Comments */
-.comments { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.comments { scroll-margin-bottom: calc(96px + env(safe-area-inset-bottom)); margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .comment { padding: 6px 0; display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; }
 .comment p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .comment small { color: var(--muted); }
