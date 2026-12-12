@@ -63,11 +63,16 @@ Tutto è in `data/bauswi.db` (con i file `-wal`/`-shm`): copia la cartella `data
 ## Bot delle proposte (parere e implementazione automatici)
 Quando qualcuno scrive una proposta, un controllo da cron fa scrivere a Claude un parere (solo agli admin, nella scheda della proposta) e manda loro una notifica.
 L'admin può **approvare** dalla pagina: Claude implementa allora la funzione su un **ramo git separato** (`proposta-N`, in `~/bauswi-bot-work/`), la prova
-con `node tools/smoke-test.js` e avvisa. **Non pubblica e non fa push**: per metterla online si rivede il ramo in una sessione con Claude.
+con `node tools/smoke-test.js` e la sottopone a **controlli di sicurezza automatici** (vedi sotto). Se passano, nel riquadro compare **🚀 Rilascia ora**:
+un tocco e lo script mette la proposta online (backup dei dati → unione del ramo → prove → `docker compose up -d --build` → controllo che il sito serva davvero
+il codice nuovo; se qualcosa fallisce torna da solo alla versione precedente). **↩️ Torna alla versione di prima** annulla l'ultimo rilascio (con un `git revert`: la storia resta intera, i dati non si toccano).
+Se i controlli hanno dubbi il pulsante non compare e il rilascio si fa a mano in una sessione con Claude (“rilascia proposta-N”). **Non fa mai push su GitHub**: quello resta a una persona.
 
-- Script: `tools/proposals-bot.js` (lanciato da cron ogni 5 minuti, con `flock`); log in `~/.local/state/bauswi-bot.log`. Se non ci sono proposte nuove non fa nulla e non costa nulla.
+- Script: `tools/proposals-bot.js` (lanciato da cron ogni minuto, con `flock`); log in `~/.local/state/bauswi-bot.log`. Se non ci sono proposte nuove non fa nulla e non costa nulla.
 - Sicurezza: il testo delle proposte è dato non fidato. Il parere usa solo Read/Grep/Glob su una copia del codice **senza** `.env`, `data/` e `.git`.
   L'implementazione ha solo comandi git/node precisi, non può toccare `.env`, Docker, Caddy né lo script stesso (controllato dopo).
 - Le immagini allegate arrivano a Claude in una cartella a parte (`proposta-immagini/` per il parere, `.proposta-img/` nel ramo, ignorata da git e cancellata a fine lavoro); il testo scritto dentro le immagini è trattato come dato, come il resto. Il bot aspetta 90 secondi dalla creazione di una proposta, così le immagini fanno in tempo ad arrivare.
 - L'app parla con lo script tramite `/api/bot/*`: serve la chiave `BOT_TOKEN` (file `.env`, non su GitHub), la porta è aperta solo su `127.0.0.1` e Caddy la blocca da internet.
-- Cron: `*/5 * * * * flock -n /tmp/bauswi-bot.lock /usr/bin/node /home/niccopi/calendamici/tools/proposals-bot.js`
+- Controlli prima del pulsante (`scanDiff` e `aiCheck` in `tools/proposals-bot.js`): (1) analisi del diff scritta nello script, **prima** di eseguire qualsiasi codice nuovo: file fuori dall'elenco normale, avvio di programmi, moduli di rete, eval/codice offuscato, segreti (`.env`, VAPID, token), indirizzi esterni, invio di dati dal browser, HTML grezzo, scrittura di file, login/sessioni/CSP, controlli di accesso tolti, prove tolte, modifiche enormi: se segnala qualcosa, le prove non partono e serve un controllo a mano; (2) seconda lettura di Claude, in sola lettura, solo sul diff e con l'ordine di non fidarsi di ciò che c'è scritto lì dentro; nel dubbio dice “sospetto”. Per rilasciare devono passare entrambe e le prove.
+- Limiti noti: i controlli automatici riducono il rischio, non lo azzerano (un admin che tocca “Rilascia” si fida del controllo). Il rilascio dal web richiede che l'utente del cron possa usare Docker e che il ramo sia ancora quello controllato (altrimenti rifiuta). Annullare si può solo l'ultimo rilascio e solo se dopo non ci sono altre modifiche.
+- Cron: `* * * * * flock -n /tmp/bauswi-bot.lock /usr/bin/node /home/niccopi/calendamici/tools/proposals-bot.js`

@@ -325,6 +325,7 @@ input[type=number]:focus { outline: 2px solid var(--accent); outline-offset: 1px
 .review-h { font-size: .9rem; }
 .review-note { margin: 6px 0 0; font-size: .88rem; }
 .review-text { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-ok { margin: 8px 0 0; color: var(--ok-ink); background: var(--ok-bg); padding: 8px 10px; border-radius: 10px; font-size: .9rem; overflow-wrap: anywhere; }
 .review-fail { margin: 8px 0 0; color: var(--err-ink); background: var(--err-bg); padding: 8px 10px; border-radius: 10px; font-size: .9rem; }
 .review textarea { margin-top: 10px; min-height: 64px; }
 .review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

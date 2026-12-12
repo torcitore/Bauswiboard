@@ -387,6 +387,13 @@ window.addEventListener('resize', syncViewport);
 // Non cancellare le voci vecchie: chi salta degli aggiornamenti le vede tutte.
 const NEWS = [
   {
+    id: '2026-12-12.9',
+    admin: true,
+    items: [
+      ['🚀', 'Rilascio dal web', 'Quando Claude finisce una proposta e i controlli di sicurezza automatici passano, nel riquadro 🤖 compare “Rilascia ora”: un tocco e va online (prima fa la copia dei dati, e se qualcosa non va torna da solo alla versione di prima). Dopo, “Torna alla versione di prima” annulla l’ultimo rilascio.'],
+    ],
+  },
+  {
     id: '2026-12-12.8',
     items: [
       ['🎯', 'Dalla notifica alla scheda', 'Toccando una notifica si apre proprio l’evento, il sondaggio o la raccolta di cui parla (con i commenti, se è un commento). E tornando sull’app i contenuti si aggiornano subito, senza chiuderla.'],
@@ -988,6 +995,7 @@ function pollBox(it) {
 }
 
 // ---------- Proposta: parere di Claude e OK dell'admin (solo admin) ----------
+let reviewPoll = 0;
 function reviewBox(it) {
   const R = it.review;
   const act = async (action, extra = {}) => {
@@ -1012,13 +1020,44 @@ function reviewBox(it) {
     msg('✅ Approvata. Claude la prepara entro pochi minuti, su una copia di prova: nulla va online da solo.');
     if (R.note) box.append(h('p', { class: 'review-text' }, 'Tua nota: ' + R.note));
   } else if (R.state === 'implementing') msg('🛠 Claude ci sta lavorando…');
-  else if (R.state === 'implemented') {
-    box.append(h('p', { class: 'review-text' }, '🛠 Pronta in anteprima' + (R.branch ? ` (ramo ${R.branch})` : '') + '. ' + (R.summary || '')),
-      h('p', { class: 'muted review-note' }, `Per metterla online, in una sessione con Claude scrivi: “rilascia ${R.branch || '#' + it.id}”. Prima la rivede e prova.`),
-      h('div', { class: 'review-actions' }, btn('Rivaluta', () => act('reevaluate'), 'ghost')));
+  else if (R.state === 'implemented' || R.state === 'release_failed') {
+    const legacy = !R.check && !R.safe; // proposte preparate prima del rilascio dal web
+    if (R.state === 'release_failed') box.append(h('p', { class: 'review-fail' }, '⚠️ Rilascio non riuscito: ' + (R.release_note || 'errore sconosciuto')));
+    box.append(h('p', { class: 'review-text' }, '🛠 Pronta in anteprima' + (R.branch ? ` (ramo ${R.branch})` : '') + '. ' + (R.summary || '')));
+    if (R.files?.length) box.append(h('p', { class: 'muted review-note' }, 'File toccati: ' + R.files.join(', ')));
+    const actions = [];
+    if (R.safe) {
+      box.append(h('p', { class: 'review-ok' }, '✅ Controlli automatici superati. ' + R.check));
+      actions.push(btn('🚀 Rilascia ora', () => {
+        if (confirm('Metto online questa proposta?\n\nPrima faccio una copia dei dati. Il sito si riavvia per qualche secondo; se qualcosa non va torna da solo alla versione di prima.')) act('release');
+      }));
+    } else if (legacy) {
+      box.append(h('p', { class: 'muted review-note' }, `Per metterla online, in una sessione con Claude scrivi: “rilascia ${R.branch || '#' + it.id}”. Prima la rivede e prova.`));
+    } else {
+      box.append(h('p', { class: 'review-fail' }, '⚠️ Serve un controllo a mano. ' + R.check),
+        h('p', { class: 'muted review-note' }, `Per metterla online, in una sessione con Claude scrivi: “rilascia ${R.branch || '#' + it.id}”: la rivede e prova lui.`));
+    }
+    actions.push(btn('Rivaluta', () => act('reevaluate'), 'ghost'));
+    box.append(h('div', { class: 'review-actions' }, actions));
+  } else if (R.state === 'release_requested') msg('🚀 Rilascio in coda: parte entro un minuto. Il sito si riavvia per qualche secondo.');
+  else if (R.state === 'releasing') msg('🚀 Rilascio in corso… se la pagina non risponde per un attimo, è normale.');
+  else if (R.state === 'released') {
+    box.append(h('p', { class: 'review-ok' }, '🚀 Online' + (R.released_by ? ` (rilasciata da ${R.released_by})` : '') + '. ' + (R.release_note || '')));
+    if (R.can_rollback) box.append(h('div', { class: 'review-actions' }, btn('↩️ Torna alla versione di prima', () => {
+      if (confirm('Annullo questo rilascio e torno alla versione di prima?\n\nLe schede e i dati restano, cambia solo il codice. Il sito si riavvia per qualche secondo.')) act('rollback');
+    }, 'ghost')));
+  } else if (R.state === 'rollback_requested' || R.state === 'rolling_back') msg('↩️ Ripristino della versione precedente in corso…');
+  else if (R.state === 'rolled_back') {
+    box.append(h('p', { class: 'review-text' }, '↩️ ' + (R.release_note || 'Versione precedente ripristinata.')));
+    box.append(h('div', { class: 'review-actions' }, btn('🔁 Rifai da capo', () => act('approve', { note: R.note || '' })), btn('Rivaluta', () => act('reevaluate'), 'ghost'), btn('Non ora', () => act('decline'), 'ghost')));
   } else if (R.state === 'declined') {
     msg('Non approvata.');
     box.append(h('div', { class: 'review-actions' }, btn('Rivaluta', () => act('reevaluate'), 'ghost')));
+  }
+  // mentre l'amministratore aspetta, la pagina si aggiorna da sola più spesso
+  if (['approved', 'implementing', 'release_requested', 'releasing', 'rollback_requested', 'rolling_back'].includes(R.state)) {
+    clearTimeout(reviewPoll);
+    reviewPoll = setTimeout(autoRefresh, 8000);
   }
   return box;
 }
@@ -1060,7 +1099,7 @@ function card(it, opts = {}) {
       h('b', {}, '🗳 Quando? Vota giorno e ora' + (datePoll.date && !datePoll.poll.closed ? ' · chiude ' + fmtDate(datePoll.date, datePoll.time) : '')),
       pollBox(datePoll)) : null,
     planning && !datePoll ? h('p', { class: 'muted poll-note date-poll' }, canEdit ? 'Quando hai visto chi ci sta, tocca “Proponi le date”.' : 'Di’ se ci stai: poi chi organizza aprirà un sondaggio sulla data.') : null,
-    it.review && !it.done ? reviewBox(it) : null,
+    it.review && (!it.done || ['released', 'rollback_requested', 'rolling_back'].includes(it.review.state)) ? reviewBox(it) : null, // anche da "fatta": serve per annullare il rilascio
     it.extra.ingredienti ? h('div', { class: 'extra' }, h('b', {}, 'Ingredienti'), h('div', {}, it.extra.ingredienti)) : null,
     it.extra.procedimento ? h('div', { class: 'extra' }, h('b', {}, 'Procedimento'), h('div', {}, it.extra.procedimento)) : null,
     link ? h('p', { class: 'notes' }, h('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, '🔗 ' + hostOf(link))) : null);

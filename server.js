@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS poll_votes (
 );
 CREATE TABLE IF NOT EXISTS proposal_ai ( -- parere automatico di Claude su una proposta e stato dell'eventuale implementazione (solo admin)
   item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
-  state TEXT NOT NULL DEFAULT 'pending', -- pending reviewing reviewed approved implementing implemented failed declined
+  state TEXT NOT NULL DEFAULT 'pending', -- pending reviewing reviewed approved implementing implemented failed declined | release_requested releasing released release_failed | rollback_requested rolling_back rolled_back
   effort TEXT NOT NULL DEFAULT '',
   parere TEXT NOT NULL DEFAULT '',
   admin_note TEXT NOT NULL DEFAULT '',
@@ -156,6 +156,13 @@ function migrate() {
   try {
     const cols = db.prepare('PRAGMA table_info(poll_options)').all().map((c) => c.name);
     for (const c of ['date', 'time']) if (!cols.includes(c)) db.exec(`ALTER TABLE poll_options ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+    // rilascio dal web: ultimo commit controllato, esito dei controlli, commit prima/dopo il rilascio
+    const pcols = db.prepare('PRAGMA table_info(proposal_ai)').all().map((c) => c.name);
+    for (const [c, def] of [['head', "TEXT NOT NULL DEFAULT ''"], ['files', "TEXT NOT NULL DEFAULT '[]'"], ['safe', 'INTEGER NOT NULL DEFAULT 0'],
+      ['check_note', "TEXT NOT NULL DEFAULT ''"], ['prev_commit', "TEXT NOT NULL DEFAULT ''"], ['rel_commit', "TEXT NOT NULL DEFAULT ''"],
+      ['release_note', "TEXT NOT NULL DEFAULT ''"], ['released_by', "TEXT NOT NULL DEFAULT ''"], ['released_at', 'INTEGER NOT NULL DEFAULT 0']]) {
+      if (!pcols.includes(c)) db.exec(`ALTER TABLE proposal_ai ADD COLUMN ${c} ${def}`);
+    }
     const upd = db.prepare("UPDATE items SET type = 'evento', extra = ? WHERE id = ?");
     const momento = { Pranzo: 'Pranzo', Cena: 'Cena', Aperitivo: 'Aperitivo', Colazione: 'Brunch / colazione', Brunch: 'Brunch / colazione' };
     for (const it of db.prepare("SELECT id, extra FROM items WHERE type = 'pranzo_cena'").all()) {
@@ -447,6 +454,9 @@ function listItems(user) {
   const imgs = new Map();
   for (const r of db.prepare('SELECT id, item_id FROM item_images ORDER BY id').all()) (imgs.get(r.item_id) || imgs.set(r.item_id, []).get(r.item_id)).push(r.id);
   const reviews = user.is_admin ? new Map(db.prepare('SELECT * FROM proposal_ai').all().map((r) => [r.item_id, r])) : null;
+  // tra i rilasci fatti dal web: quello più recente (l'unico che si può annullare)
+  const lastRelease = new Map();
+  if (reviews) { const rel = [...reviews.values()].filter((r) => r.state === 'released').sort((x, y) => y.released_at - x.released_at)[0]; if (rel) lastRelease.set(rel.item_id, rel.released_at); }
   const items = all.filter((i) => i.type !== 'colletta' || i.user_id === user.id || !excl.get(i.id)?.has(user.id));
   const reacts = db.prepare(
     `SELECT r.item_id, r.user_id, r.value, u.display_name AS name
@@ -467,7 +477,12 @@ function listItems(user) {
     if (i.type === 'proposta') o.images = imgs.get(i.id) || [];
     if (i.type === 'proposta' && reviews) { // il parere lo vedono solo gli admin
       const r = reviews.get(i.id);
-      o.review = r ? { state: r.state, effort: r.effort, parere: r.parere, note: r.admin_note, branch: r.branch, summary: r.summary } : { state: 'pending' };
+      o.review = r ? {
+        state: r.state, effort: r.effort, parere: r.parere, note: r.admin_note, branch: r.branch, summary: r.summary,
+        safe: !!r.safe, check: r.check_note, files: JSON.parse(r.files || '[]'), release_note: r.release_note, released_by: r.released_by,
+        // si può tornare indietro solo dall'ultimo rilascio
+        can_rollback: r.state === 'released' && lastRelease.get(r.item_id) === r.released_at,
+      } : { state: 'pending' };
     }
     if (i.type === 'sondaggio') {
       o.poll = { closed: pollClosed(i), multi: o.extra.multi === '1', options: (opts.get(i.id) || []).map((p) => ({ id: p.id, text: p.text, date: p.date, time: p.time, votes: votesBy.get(p.id) || [] })) };
@@ -477,14 +492,14 @@ function listItems(user) {
 }
 // ----- Proposte: parere e implementazione automatici -----
 const adminIds = (exceptId = 0) => db.prepare('SELECT id FROM users WHERE is_admin = 1 AND id != ?').all(exceptId).map((u) => u.id);
+const REVIEW_COLS = ['state', 'effort', 'parere', 'admin_note', 'branch', 'summary', 'head', 'files', 'safe', 'check_note', 'prev_commit', 'rel_commit', 'release_note', 'released_by', 'released_at'];
 function setReview(itemId, f) {
-  const cur = db.prepare('SELECT * FROM proposal_ai WHERE item_id = ?').get(itemId) || { state: 'pending', effort: '', parere: '', admin_note: '', branch: '', summary: '' };
+  const cur = db.prepare('SELECT * FROM proposal_ai WHERE item_id = ?').get(itemId) || { state: 'pending', effort: '', parere: '', admin_note: '', branch: '', summary: '', head: '', files: '[]', safe: 0, check_note: '', prev_commit: '', rel_commit: '', release_note: '', released_by: '', released_at: 0 };
   const n = { ...cur, ...f };
   db.prepare(
-    `INSERT INTO proposal_ai (item_id, state, effort, parere, admin_note, branch, summary, updated_at) VALUES (?,?,?,?,?,?,?,?)
-     ON CONFLICT(item_id) DO UPDATE SET state=excluded.state, effort=excluded.effort, parere=excluded.parere, admin_note=excluded.admin_note,
-       branch=excluded.branch, summary=excluded.summary, updated_at=excluded.updated_at`)
-    .run(itemId, n.state, n.effort, n.parere, n.admin_note, n.branch, n.summary, Date.now());
+    `INSERT INTO proposal_ai (item_id, ${REVIEW_COLS.join(', ')}, updated_at) VALUES (?, ${REVIEW_COLS.map(() => '?').join(', ')}, ?)
+     ON CONFLICT(item_id) DO UPDATE SET ${[...REVIEW_COLS, 'updated_at'].map((c) => `${c}=excluded.${c}`).join(', ')}`)
+    .run(itemId, ...REVIEW_COLS.map((c) => n[c]), Date.now());
 }
 function getItemOr404(id, user) {
   const it = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
@@ -731,6 +746,10 @@ async function handleBot(req, res, p, method) {
     // lavori rimasti a metà (riavvio, errore): si rimettono in coda o si segnano falliti
     db.prepare("UPDATE proposal_ai SET state = 'pending', updated_at = ? WHERE state = 'reviewing' AND updated_at < ?").run(now, now - 30 * 60e3);
     db.prepare("UPDATE proposal_ai SET state = 'failed', summary = 'Interrotta: tempo scaduto', updated_at = ? WHERE state = 'implementing' AND updated_at < ?").run(now, now - 2 * 36e5);
+    db.prepare("UPDATE proposal_ai SET state = 'release_failed', release_note = 'Interrotto: tempo scaduto. Controlla a mano com’è il sito.', updated_at = ? WHERE state = 'releasing' AND updated_at < ?").run(now, now - 30 * 60e3);
+    db.prepare("UPDATE proposal_ai SET state = 'released', release_note = 'Il ripristino si è interrotto: controlla a mano com’è il sito.', updated_at = ? WHERE state = 'rolling_back' AND updated_at < ?").run(now, now - 30 * 60e3);
+    const jobs = (state) => db.prepare(`SELECT i.id, i.title, r.branch, r.head, r.prev_commit AS prev, r.rel_commit AS rel
+      FROM items i JOIN proposal_ai r ON r.item_id = i.id WHERE i.type = 'proposta' AND r.state = ? ORDER BY i.id`).all(state);
     const base = `SELECT i.id, i.title, i.notes, u.display_name AS author, r.parere, r.admin_note AS note
       FROM items i JOIN users u ON u.id = i.user_id LEFT JOIN proposal_ai r ON r.item_id = i.id
       WHERE i.type = 'proposta' AND i.done = 0 AND i.extra NOT LIKE '%Scartata%'`;
@@ -739,6 +758,8 @@ async function handleBot(req, res, p, method) {
       // si aspettano 90 secondi dalla creazione: le immagini si caricano subito dopo il testo
       review: withImages(db.prepare(`${base} AND COALESCE(r.state, 'pending') = 'pending' AND i.created_at <= datetime('now', '-90 seconds') ORDER BY i.id`).all()),
       implement: withImages(db.prepare(`${base} AND r.state = 'approved' ORDER BY i.id`).all()),
+      release: jobs('release_requested'),
+      rollback: jobs('rollback_requested'),
     });
   }
   if ((m = p.match(/^\/api\/bot\/image\/(\d+)$/)) && method === 'GET') {
@@ -751,7 +772,7 @@ async function handleBot(req, res, p, method) {
   if (!it) throw new HttpError(404, 'Proposta non trovata');
   const row = db.prepare('SELECT state FROM proposal_ai WHERE item_id = ?').get(id) || { state: 'pending' };
   if (p === '/api/bot/claim' && method === 'POST') {
-    const want = { reviewing: 'pending', implementing: 'approved' }[b.state];
+    const want = { reviewing: 'pending', implementing: 'approved', releasing: 'release_requested', rolling_back: 'rollback_requested' }[b.state];
     if (!want) throw new HttpError(400, 'Stato non valido');
     if (row.state !== want) throw new HttpError(409, 'Già in lavorazione o cambiata nel frattempo');
     setReview(id, { state: b.state });
@@ -767,8 +788,32 @@ async function handleBot(req, res, p, method) {
   if (p === '/api/bot/result' && method === 'POST') {
     if (row.state !== 'implementing') throw new HttpError(409, 'Non era in lavorazione');
     const good = !!b.ok;
-    setReview(id, { state: good ? 'implemented' : 'failed', summary: str(b.summary, 3000), branch: str(b.branch, 100) });
-    push(good ? '🛠 Proposta implementata (in anteprima)' : '⚠️ Implementazione non riuscita', `“${clip(it.title, 60)}”: ${good ? 'pronta da rivedere' : 'apri per i dettagli'}`);
+    const safe = good && !!b.safe;
+    setReview(id, {
+      state: good ? 'implemented' : 'failed', summary: str(b.summary, 3000), branch: str(b.branch, 100),
+      head: good ? str(b.head, 64) : '', safe: safe ? 1 : 0, check_note: str(b.check, 1500),
+      files: JSON.stringify(Array.isArray(b.files) ? b.files.slice(0, 60).map((f) => str(f, 200)) : []),
+    });
+    push(good ? (safe ? '🛠 Proposta pronta: puoi rilasciarla' : '🛠 Proposta pronta, ma serve un controllo') : '⚠️ Implementazione non riuscita',
+      `“${clip(it.title, 60)}”: ${good ? (safe ? 'controlli superati, tocca “Rilascia”' : 'i controlli automatici hanno dubbi: apri per i dettagli') : 'apri per i dettagli'}`);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/bot/released' && method === 'POST') { // esito del rilascio fatto dallo script
+    if (row.state !== 'releasing') throw new HttpError(409, 'Non era in rilascio');
+    if (b.ok) {
+      setReview(id, { state: 'released', prev_commit: str(b.prev, 64), rel_commit: str(b.rel, 64), release_note: str(b.summary, 1000), released_at: Date.now() });
+      db.prepare('UPDATE items SET done = 1 WHERE id = ?').run(id); // una proposta rilasciata è "fatta"
+    } else setReview(id, { state: 'release_failed', release_note: str(b.summary, 1000) });
+    push(b.ok ? '🚀 Proposta online!' : '⚠️ Rilascio non riuscito', `“${clip(it.title, 60)}”: ${b.ok ? 'ora è su Bauswi' : 'il sito è rimasto com’era, apri per i dettagli'}`);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/bot/rolledback' && method === 'POST') { // esito del ripristino
+    if (row.state !== 'rolling_back') throw new HttpError(409, 'Non era in ripristino');
+    if (b.ok) {
+      setReview(id, { state: 'rolled_back', release_note: str(b.summary, 1000) });
+      db.prepare('UPDATE items SET done = 0 WHERE id = ?').run(id);
+    } else setReview(id, { state: 'released', release_note: 'Ripristino non riuscito: ' + str(b.summary, 900) });
+    push(b.ok ? '↩️ Versione precedente ripristinata' : '⚠️ Ripristino non riuscito', `“${clip(it.title, 60)}”: ${b.ok ? 'la proposta è tornata aperta' : 'apri per i dettagli'}`);
     return send(res, 200, { ok: true });
   }
   throw new HttpError(404, 'Non trovato');
@@ -998,16 +1043,26 @@ async function handleApi(req, res, url) {
     const it = getItemOr404(Number(m[1]), user);
     if (it.type !== 'proposta') throw new HttpError(400, 'Non è una proposta');
     const b = await readBody(req);
-    const row = db.prepare('SELECT state FROM proposal_ai WHERE item_id = ?').get(it.id) || { state: 'pending' };
+    const row = db.prepare('SELECT * FROM proposal_ai WHERE item_id = ?').get(it.id) || { state: 'pending' };
+    const CLEAR = { summary: '', branch: '', head: '', files: '[]', safe: 0, check_note: '', release_note: '' }; // si riparte da capo
     if (b.action === 'approve') {
-      if (!['reviewed', 'failed'].includes(row.state)) throw new HttpError(400, 'Non c\'è un parere da approvare');
-      setReview(it.id, { state: 'approved', admin_note: str(b.note, 1000), summary: '' });
+      if (!['reviewed', 'failed', 'release_failed', 'rolled_back'].includes(row.state)) throw new HttpError(400, 'Non c\'è un parere da approvare');
+      setReview(it.id, { ...CLEAR, state: 'approved', admin_note: str(b.note, 1000) });
     } else if (b.action === 'decline') {
-      if (!['pending', 'reviewed', 'failed'].includes(row.state)) throw new HttpError(400, 'Non si può rifiutare adesso');
+      if (!['pending', 'reviewed', 'failed', 'release_failed', 'rolled_back'].includes(row.state)) throw new HttpError(400, 'Non si può rifiutare adesso');
       setReview(it.id, { state: 'declined' });
     } else if (b.action === 'reevaluate') {
-      if (!['reviewed', 'failed', 'declined'].includes(row.state)) throw new HttpError(400, 'Non si può rivalutare adesso');
-      setReview(it.id, { state: 'pending', parere: '', summary: '', branch: '' });
+      if (!['reviewed', 'failed', 'declined', 'implemented', 'release_failed', 'rolled_back'].includes(row.state)) throw new HttpError(400, 'Non si può rivalutare adesso');
+      setReview(it.id, { ...CLEAR, state: 'pending', parere: '' });
+    } else if (b.action === 'release') {
+      // il rilascio lo fa lo script sul Raspberry, solo se i controlli automatici sono passati
+      if (!['implemented', 'release_failed'].includes(row.state) || !row.safe || !row.head) throw new HttpError(400, 'Non si può rilasciare adesso');
+      setReview(it.id, { state: 'release_requested', released_by: user.display_name, release_note: '' });
+    } else if (b.action === 'rollback') {
+      if (row.state !== 'released') throw new HttpError(400, 'Non è stata rilasciata da qui');
+      const later = db.prepare("SELECT 1 FROM proposal_ai WHERE state = 'released' AND released_at > ?").get(row.released_at);
+      if (later) throw new HttpError(400, 'Dopo questa ne è stata rilasciata un\'altra: si può annullare solo l\'ultima');
+      setReview(it.id, { state: 'rollback_requested', released_by: user.display_name, release_note: '' });
     } else throw new HttpError(400, 'Azione non valida');
     return send(res, 200, { ok: true });
   }
